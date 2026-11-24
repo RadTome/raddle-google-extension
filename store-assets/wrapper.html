@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Raddle Companion — store capture</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; height: 100%; }
+    body {
+      display: flex;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: #0d1117;
+      color: #e8ebf2;
+      overflow: hidden;
+    }
+    .site {
+      width: 880px;
+      height: 800px;
+      padding: 18px 26px;
+      background:
+        radial-gradient(700px 300px at 20% -10%, rgba(99,102,241,.16), transparent 60%),
+        #0d1117;
+    }
+    .site-top {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 8px 12px;
+      border-radius: 8px;
+      background: #111827;
+      color: #cbd5e1;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    .site-nav {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      padding: 16px 4px 10px;
+      font-size: 20px;
+      font-weight: 800;
+      letter-spacing: .04em;
+    }
+    .site-nav small { font-size: 12px; font-weight: 500; color: #94a3b8; }
+    .challenge { text-align: center; margin: 6px 0 18px; }
+    .badge {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      background: #312e81;
+      color: #c7d2fe;
+      font-size: 11px;
+      font-weight: 700;
+    }
+    .challenge h1 { margin: 10px 0 4px; font-size: 30px; letter-spacing: -.02em; }
+    .challenge p { margin: 0; font-size: 12px; color: #94a3b8; }
+    .game { display: grid; grid-template-columns: 330px 1fr; gap: 28px; }
+    .ladder { border: 4px solid #334155; border-radius: 6px; overflow: hidden; }
+    .rung {
+      height: 42px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-bottom: 1px solid #334155;
+      font-family: ui-monospace, monospace;
+      font-size: 14px;
+      background: #111827;
+      position: relative;
+    }
+    .rung:last-child { border-bottom: 0; }
+    .rung.solved { background: rgba(16,185,129,.18); color: #6ee7b7; }
+    .rung.active { background: rgba(245,158,11,.18); color: #fcd34d; }
+    .rung.seed { background: rgba(99,102,241,.25); color: #c7d2fe; }
+    .rung small {
+      position: absolute;
+      right: 10px;
+      color: #64748b;
+      font-family: system-ui, sans-serif;
+      font-size: 11px;
+    }
+    .clues h2 {
+      margin: 0 0 12px;
+      padding-bottom: 8px;
+      border-bottom: 1px solid #334155;
+      color: #94a3b8;
+      font-size: 12px;
+      letter-spacing: .12em;
+    }
+    .clue {
+      margin-bottom: 8px;
+      padding: 10px 12px;
+      border: 1px solid #334155;
+      border-radius: 8px;
+      background: #111827;
+      font-size: 13px;
+    }
+    .clue mark { background: rgba(99,102,241,.35); color: #c7d2fe; padding: 1px 4px; border-radius: 4px; }
+    .clue.used { color: #6ee7b7; border-color: rgba(16,185,129,.35); }
+    .panel-frame { width: 400px; height: 800px; flex: 0 0 400px; border-left: 1px solid #1f2937; position: relative; }
+    iframe { width: 100%; height: 100%; border: 0; display: block; }
+
+    .hero { display: none; width: 880px; height: 800px; padding: 58px 56px; }
+    body.hero-mode .site { display: none; }
+    body.hero-mode .hero { display: block; }
+    .hero-kicker {
+      display: inline-block;
+      font-size: 12px;
+      font-weight: 800;
+      letter-spacing: 0.22em;
+      color: #fcd34d;
+      padding: 6px 12px;
+      border: 1px solid rgba(245, 158, 11, 0.5);
+      border-radius: 999px;
+      background: rgba(245, 158, 11, 0.1);
+    }
+    .hero h1 {
+      margin: 28px 0 16px;
+      font-size: 58px;
+      line-height: 0.98;
+      letter-spacing: -0.045em;
+      color: #fff;
+    }
+    .hero h1 span {
+      background: linear-gradient(90deg, #fde68a, #fbbf24, #f59e0b);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    .hero p {
+      margin: 0;
+      max-width: 560px;
+      font-size: 19px;
+      line-height: 1.55;
+      color: #c4b5fd;
+    }
+    .hero-features { display: flex; flex-direction: column; gap: 12px; margin-top: 38px; }
+    .hero-feature {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+      padding: 14px 16px;
+      border: 1px solid rgba(253, 230, 138, 0.28);
+      border-radius: 12px;
+      background: rgba(255, 255, 255, 0.06);
+    }
+    .hero-feature .icon { font-size: 26px; }
+    .hero-feature b { display: block; font-size: 15px; color: #fff; }
+    .hero-feature span { display: block; font-size: 12px; color: #94a3b8; }
+    .hero-note { margin-top: 34px; font-size: 13px; font-weight: 700; color: #6ee7b7; letter-spacing: 0.04em; }
+    .hero-callout {
+      position: absolute;
+      left: -28px;
+      top: 46%;
+      z-index: 5;
+      transform: rotate(-90deg);
+      transform-origin: left bottom;
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.16em;
+      color: #fcd34d;
+    }
+  </style>
+</head>
+<body>
+  <div class="hero">
+    <span class="hero-kicker">⚔ RADDLE COMPANION</span>
+    <h1>TURN EVERY<br />RADDLE INTO<br />A <span>QUEST.</span></h1>
+    <p>Mark clues. Decode tricky wording. See which ones could fit. Then celebrate the win with a full-panel party.</p>
+    <div class="hero-features">
+      <div class="hero-feature"><span class="icon">✦</span><div><b>COULD BE IT / NOT THIS ONE</b><span>Length-aware clue flags — no answers used</span></div></div>
+      <div class="hero-feature"><span class="icon">📜</span><div><b>Plain-English clue explainers</b><span>Finally, what “/d/ sound” actually means</span></div></div>
+      <div class="hero-feature"><span class="icon">🏆</span><div><b>Streaks, stats &amp; a victory takeover</b><span>Confetti when the website says you won</span></div></div>
+    </div>
+    <div class="hero-note">NO ANSWERS · NO SPOILERS · JUST BETTER THINKING</div>
+  </div>
+
+  <div class="site">
+    <div class="site-top"><span>📡 Signals ↗ &nbsp; 🪜 Raddle &nbsp; 🤝 Team-building ↗</span><span>👤 Sign up</span></div>
+    <div class="site-nav"><span>R⚡DDLE <small>by Sandy Weisz</small></span><small>Raddle #637 · Theme: Thank You</small></div>
+    <div class="challenge">
+      <span class="badge">Raddle #637 &nbsp; Thank You</span>
+      <h1>From WELL to COME</h1>
+      <p>Mon, November 23, 2026</p>
+    </div>
+    <div class="game">
+      <div class="ladder">
+        <div class="rung seed">WELL</div>
+        <div class="rung solved">DONE <small>4</small></div>
+        <div class="rung solved">BONE <small>4</small></div>
+        <div class="rung solved">SKELETON <small>8</small></div>
+        <div class="rung solved">KEY <small>3</small></div>
+        <div class="rung solved">RING <small>4</small></div>
+        <div class="rung solved">WING <small>4</small></div>
+        <div class="rung solved">WINE <small>4</small></div>
+        <div class="rung active">________ <small>3</small></div>
+        <div class="rung">□□□□ <small>4</small></div>
+        <div class="rung">□□□□□□□□ <small>8</small></div>
+        <div class="rung">□□□□□ <small>5</small></div>
+        <div class="rung seed">COME</div>
+      </div>
+      <div class="clues">
+        <h2>FIND THE CORRECT CLUE</h2>
+        <div class="clue">________ <mark>WINE</mark> is more likely to stain</div>
+        <div class="clue">Double a letter in <mark>WINE</mark> and reverse it to get a mammal</div>
+        <div class="clue">Drop the last letter from <mark>WINE</mark> to arrive</div>
+        <div class="clue">Kind of <mark>WINE</mark> seen around Christmas</div>
+        <div class="clue"><mark>WINE</mark> named after something in space</div>
+        <div class="clue used">WELL <mark>DONE</mark>, one option for a hamburger</div>
+        <div class="clue used">Change one letter in <mark>DONE</mark> to get something you might give a dog → BONE</div>
+      </div>
+    </div>
+  </div>
+  <div class="panel-frame">
+    <iframe id="panel" title="Raddle Companion side panel"></iframe>
+  </div>
+  <script>
+    const mode = new URLSearchParams(location.search).get('mode') || 'today';
+    if (mode === 'hero') {
+      document.body.classList.add('hero-mode');
+      document.querySelector('.panel-frame').insertAdjacentHTML('beforeend', '<div class="hero-callout">SEE IT IN ACTION →</div>');
+    }
+    const panelMode = mode === 'hero' ? 'today' : mode;
+    document.getElementById('panel').src = `panel.html?mode=${encodeURIComponent(panelMode)}`;
+  </script>
+</body>
+</html>

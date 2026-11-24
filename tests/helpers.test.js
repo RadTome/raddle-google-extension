@@ -1,0 +1,236 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  DEFAULT_SETTINGS,
+  addDays,
+  analyzeClueLength,
+  computeStats,
+  computeStreak,
+  explainClue,
+  formatDuration,
+  getStreakStatus,
+  nextReminderTime,
+  parsePuzzleDate,
+  parseRungLength,
+  pickRaddleTab,
+  puzzleUrl,
+  reconcileClues,
+  sortCluesForDisplay,
+  stableClueKey
+} from '../shared/helpers.js';
+
+test('parseRungLength reads the number from a placeholder', () => {
+  assert.equal(parseRungLength('◼️◼️◼️◼️ (4)'), 4);
+  assert.equal(parseRungLength('◻️◻️◻️◻️◻️◻️◻️◻️◻️ (9)'), 9);
+  assert.equal(parseRungLength(''), null);
+});
+
+test('parsePuzzleDate prefers the URL and falls back to the header', () => {
+  assert.equal(parsePuzzleDate('https://raddle.quest/2026/11/22', 'Sun, November 22, 2026'), '2026-11-22');
+  assert.equal(parsePuzzleDate('https://raddle.quest/', 'Sun, November 22, 2026'), '2026-11-22');
+  assert.equal(parsePuzzleDate('https://raddle.quest/', 'garbage'), null);
+});
+
+test('stableClueKey normalizes whitespace', () => {
+  assert.equal(stableClueKey('  Add a letter to\n the front of ^  '), 'Add a letter to the front of ^');
+});
+
+test('formatDuration covers seconds and hours', () => {
+  assert.equal(formatDuration(65_000), '01:05');
+  assert.equal(formatDuration(3_725_000), '1h 02m');
+});
+
+test('addDays and computeStreak handle day boundaries', () => {
+  const now = new Date(2026, 10, 22);
+  assert.equal(addDays('2026-11-22', -1), '2026-11-21');
+  assert.equal(addDays('2026-12-31', 1), '2027-01-01');
+  assert.equal(computeStreak(['2026-11-22', '2026-11-21', '2026-11-20'], now), 3);
+  assert.equal(computeStreak(['2026-11-21', '2026-11-20'], now), 2);
+  assert.equal(computeStreak(['2026-11-19'], now), 0);
+});
+
+test('computeStats aggregates completed puzzles', () => {
+  const data = {
+    puzzles: {
+      a: {
+        date: '2026-11-22', completed: true, startedAt: 1000, completedAt: 61000,
+        hintClicks: 0, rungs: { 1: { note: 'idea' } }, clues: { x: { status: 'candidate' } }
+      },
+      b: {
+        date: '2026-11-21', completed: true, startedAt: 1000, completedAt: 121000,
+        hintClicks: 2, rungs: {}, clues: {}
+      },
+      c: { date: '2026-11-20', completed: false, rungs: {}, clues: {} }
+    }
+  };
+  const stats = computeStats(data, new Date(2026, 10, 22));
+  assert.equal(stats.completed, 2);
+  assert.equal(stats.streak, 2);
+  assert.equal(stats.averageMs, 90000);
+  assert.equal(stats.hintFree, 1);
+  assert.equal(stats.notes, 2);
+});
+
+test('nextReminderTime rolls to tomorrow when the time has passed', () => {
+  const result = nextReminderTime('20:00', new Date(2026, 10, 22, 21, 0, 0));
+  assert.equal(new Date(result).getDate(), 23);
+});
+
+test('puzzleUrl builds a date permalink', () => {
+  assert.equal(puzzleUrl('2026-11-22'), 'https://raddle.quest/2026/11/22');
+});
+
+test('pickRaddleTab prefers a tab in the requested window', () => {
+  const tabs = [
+    { id: 1, windowId: 10, url: 'https://example.com/' },
+    { id: 2, windowId: 11, url: 'https://raddle.quest/2026/11/21' },
+    { id: 3, windowId: 10, url: 'https://raddle.quest/' }
+  ];
+  assert.equal(pickRaddleTab(tabs, 10).id, 3);
+  assert.equal(pickRaddleTab(tabs, 99).id, 2);
+  assert.equal(pickRaddleTab([tabs[0]], 10), null);
+});
+
+test('streak alerts are opt-in by default', () => {
+  assert.equal(DEFAULT_SETTINGS.streakAlertsEnabled, false);
+  assert.equal(DEFAULT_SETTINGS.lengthFilterEnabled, true);
+  assert.equal(DEFAULT_SETTINGS.clueExplanationsEnabled, true);
+  assert.equal(DEFAULT_SETTINGS.rungNotesOpen, false);
+  assert.equal(DEFAULT_SETTINGS.celebrationsEnabled, true);
+});
+
+test('explainClue decodes sound notation and common transformations', () => {
+  const sound = explainClue('Append a /d/ sound to RAY to get a sudden attack');
+  assert.equal(sound.label, 'Sound notation');
+  assert.match(sound.text, /sound, not the letter/);
+
+  assert.equal(explainClue('Change one letter in FOUND to pursue').label, 'Swap one letter');
+  assert.equal(
+    explainClue('Double a letter in WINE and reverse it to get a mammal').label,
+    'Double & reverse'
+  );
+  assert.equal(explainClue('Anagram BLACK to get a first name').label, 'Anagram');
+  assert.equal(explainClue('A beam of LONELIEST'), null);
+});
+
+test('analyzeClueLength rules out impossible transformations', () => {
+  const change = analyzeClueLength('Change one letter in LONELIEST to pursue', 'LONELIEST', 4);
+  assert.equal(change.fits, false);
+  assert.equal(change.reason, '9 letters');
+
+  const insert = analyzeClueLength('Insert a letter into SCRABBLE to get a fish', 'SCRABBLE', 7);
+  assert.equal(insert.fits, false);
+  assert.equal(insert.reason, '9 letters');
+
+  const drop = analyzeClueLength('Drop the first letter from SCRABBLE and anagram', 'SCRABBLE', 8);
+  assert.equal(drop.fits, false);
+
+  const doubled = analyzeClueLength('Double a letter in WINE and reverse it to get a mammal', 'WINE', 3);
+  assert.equal(doubled.fits, false);
+  assert.equal(doubled.reason, '5 letters');
+
+  const possible = analyzeClueLength('Change one letter in BLACK to get a hurry', 'BLACK', 5);
+  assert.equal(possible.fits, true);
+
+  const unknown = analyzeClueLength('A beam of LONELIEST', 'LONELIEST', 4);
+  assert.equal(unknown.fits, null);
+});
+
+test('getStreakStatus reports an at-risk streak before today is solved', () => {
+  const now = new Date(2026, 10, 22);
+  const data = {
+    puzzles: {
+      a: { date: '2026-11-21', completed: true },
+      b: { date: '2026-11-20', completed: true }
+    }
+  };
+  const atRisk = getStreakStatus(data, now);
+  assert.equal(atRisk.today, '2026-11-22');
+  assert.equal(atRisk.streak, 2);
+  assert.equal(atRisk.playedToday, false);
+
+  const safe = getStreakStatus(
+    { puzzles: { ...data.puzzles, c: { date: '2026-11-22', completed: true } } },
+    now
+  );
+  assert.equal(safe.streak, 3);
+  assert.equal(safe.playedToday, true);
+});
+
+test('reconcileClues resets unsolved marks but keeps used clues on rung advance', () => {
+  const existing = {
+    'maybe-key': { text: 'Maybe clue', status: 'candidate' },
+    'ruled-key': { text: 'Ruled clue', status: 'ruled' },
+    'used-key': { text: 'Used clue', status: 'used', pinned: true, answer: 'BLACK' },
+    'manual-used-key': { text: 'Manually used clue', status: 'used' }
+  };
+  const current = [
+    { key: 'maybe-key', text: 'Maybe clue', currentWord: 'BLACK' },
+    { key: 'ruled-key', text: 'Ruled clue', currentWord: 'BLACK' },
+    { key: 'manual-used-key', text: 'Manually used clue', currentWord: 'BLACK' }
+  ];
+
+  const reset = reconcileClues({ existing, current, activeChanged: true });
+  assert.equal(reset['maybe-key'].status, 'none');
+  assert.equal(reset['ruled-key'].status, 'none');
+  assert.equal(reset['used-key'].status, 'used');
+  assert.equal(reset['used-key'].answer, 'BLACK');
+  assert.equal(reset['manual-used-key'].status, 'none');
+});
+
+test('reconcileClues pins a vanished clue as USED with the solved answer', () => {
+  const result = reconcileClues({
+    existing: { 'solved-key': { text: 'Change one letter in ^ to get a hurry', status: 'none' } },
+    current: [{ key: 'next-key', text: 'Another ^ clue', currentWord: 'WHITE' }],
+    vanishedKeys: ['solved-key'],
+    solvedAnswers: ['FLURRY'],
+    activeChanged: true
+  });
+
+  assert.equal(result['solved-key'].status, 'used');
+  assert.equal(result['solved-key'].pinned, true);
+  assert.equal(result['solved-key'].answer, 'FLURRY');
+  assert.equal(result['solved-key'].text, 'Change one letter in ^ to get a hurry');
+  assert.equal(result['next-key'].status, 'none');
+});
+
+test('reconcileClues drops a duplicate pending copy of a pinned clue', () => {
+  const existing = {
+    pinned: { text: 'Drop the middle letters from ^ to get off-course → LOST', status: 'used', pinned: true, answer: 'LOST' }
+  };
+  const current = [
+    { key: 'duplicate', text: 'Drop the middle letters from ^ to get off-course', currentWord: 'LOST' }
+  ];
+
+  const result = reconcileClues({ existing, current });
+  assert.equal(result.duplicate, undefined);
+  assert.equal(result.pinned.status, 'used');
+});
+
+test('reconcileClues cleans rewritten duplicates when the puzzle is completed', () => {
+  const existing = {
+    pinned: { text: 'LOST and ____ → FOUND', status: 'used', pinned: true, answer: 'FOUND' }
+  };
+  const current = [
+    { key: 'duplicate', text: 'LOST and FOUND', currentWord: 'LOST' },
+    { key: 'last', text: 'Change the vowel sound in RAID to get a thoroughfare → ROAD', currentWord: 'RAID' }
+  ];
+
+  const result = reconcileClues({ existing, current, completed: true });
+  assert.equal(result.duplicate, undefined);
+  assert.equal(result.last.status, 'used');
+  assert.equal(result.last.pinned, true);
+  assert.equal(result.last.answer, 'ROAD');
+});
+
+test('sortCluesForDisplay puts solved clues below pending ones in order', () => {
+  const entries = [
+    ['solved-2', { status: 'used', pinned: true, solvedAt: 200, order: 1 }],
+    ['pending-2', { status: 'candidate', order: 2 }],
+    ['solved-1', { status: 'used', pinned: true, solvedAt: 100, order: 0 }],
+    ['pending-1', { status: 'none', order: 0 }]
+  ];
+
+  const sorted = sortCluesForDisplay(entries).map(([key]) => key);
+  assert.deepEqual(sorted, ['pending-1', 'pending-2', 'solved-1', 'solved-2']);
+});

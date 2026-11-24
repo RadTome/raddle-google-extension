@@ -1,0 +1,420 @@
+// Pure helpers shared by the content script, side panel, background worker, and tests.
+// No Chrome APIs and no DOM access in this module.
+
+export const STORAGE_KEY = 'raddleCompanion.v1';
+export const REMINDER_ALARM = 'raddle-daily-reminder';
+export const RADDLE_ORIGIN = 'https://raddle.quest';
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  reminderEnabled: false,
+  reminderTime: '20:00',
+  trackHints: true,
+  streakAlertsEnabled: false,
+  lengthFilterEnabled: true,
+  clueExplanationsEnabled: true,
+  rungNotesOpen: false,
+  celebrationsEnabled: true
+});
+
+export function defaultData() {
+  return {
+    settings: { ...DEFAULT_SETTINGS },
+    puzzles: {},
+    archiveCache: null
+  };
+}
+
+/** Normalize whitespace in text captured from the page. */
+export function normalizeText(value) {
+  return String(value ?? '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/** Parse the answer length shown in placeholders such as "◼️◼️◼️◼️ (4)". */
+export function parseRungLength(placeholder) {
+  const match = String(placeholder ?? '').match(/\((\d+)\)/);
+  return match ? Number(match[1]) : null;
+}
+
+/** Build a local YYYY-MM-DD key without UTC timezone drift. */
+export function dateKeyFromParts(year, month, day) {
+  return [
+    String(year).padStart(4, '0'),
+    String(month).padStart(2, '0'),
+    String(day).padStart(2, '0')
+  ].join('-');
+}
+
+/**
+ * Extract a puzzle date from a URL like /2026/11/22 or from the site's
+ * human-readable header like "Sun, November 22, 2026".
+ */
+export function parsePuzzleDate(url, headerText) {
+  const urlMatch = String(url ?? '').match(/\/(\d{4})\/(\d{2})\/(\d{2})/);
+  if (urlMatch) {
+    return dateKeyFromParts(urlMatch[1], urlMatch[2], urlMatch[3]);
+  }
+
+  const text = normalizeText(headerText);
+  const named = text.match(/([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
+  if (named) {
+    const months = {
+      january: 1, february: 2, march: 3, april: 4, may: 5, june: 6,
+      july: 7, august: 8, september: 9, october: 10, november: 11, december: 12
+    };
+    const month = months[named[1].toLowerCase()];
+    if (month) return dateKeyFromParts(named[3], month, named[2]);
+  }
+
+  const parsed = new Date(text);
+  if (!Number.isNaN(parsed.getTime())) {
+    return dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+  }
+  return null;
+}
+
+/** Stable clue key: the highlighted current word is replaced with ^. */
+export function stableClueKey(textWithCaret) {
+  return normalizeText(textWithCaret);
+}
+
+export function formatDuration(ms) {
+  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (hours > 0) {
+    return `${hours}h ${String(minutes).padStart(2, '0')}m`;
+  }
+  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+}
+
+export function addDays(dateKey, days) {
+  const [y, m, d] = String(dateKey).split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  date.setDate(date.getDate() + days);
+  return dateKeyFromParts(date.getFullYear(), date.getMonth() + 1, date.getDate());
+}
+
+export function todayKey(now = new Date()) {
+  return dateKeyFromParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
+}
+
+/**
+ * Consecutive-day streak ending today or yesterday.
+ * `dates` is an iterable of YYYY-MM-DD keys for completed puzzles.
+ */
+export function computeStreak(dates, now = new Date()) {
+  const unique = new Set([...dates].filter(Boolean));
+  if (unique.size === 0) return 0;
+
+  const today = todayKey(now);
+  const yesterday = addDays(today, -1);
+  let cursor = unique.has(today) ? today : unique.has(yesterday) ? yesterday : null;
+  if (!cursor) return 0;
+
+  let streak = 0;
+  while (cursor && unique.has(cursor)) {
+    streak += 1;
+    cursor = addDays(cursor, -1);
+  }
+  return streak;
+}
+
+export function computeStats(data, now = new Date()) {
+  const records = Object.values(data?.puzzles ?? {});
+  const completed = records.filter((r) => r.completed || r.manuallyCompleted);
+  const dates = completed.map((r) => r.date).filter(Boolean);
+  const timed = completed.filter(
+    (r) => r.completedAt && r.startedAt && r.completedAt >= r.startedAt
+  );
+  const totalMs = timed.reduce((sum, r) => sum + (r.completedAt - r.startedAt), 0);
+
+  return {
+    completed: completed.length,
+    streak: computeStreak(dates, now),
+    averageMs: timed.length ? Math.round(totalMs / timed.length) : 0,
+    hintFree: completed.filter((r) => (r.hintClicks ?? 0) === 0).length,
+    notes: records.reduce(
+      (sum, r) =>
+        sum +
+        Object.values(r.rungs ?? {}).filter((x) => x?.note?.trim()).length +
+        Object.values(r.clues ?? {}).filter((x) => x?.status && x.status !== 'none').length,
+      0
+    )
+  };
+}
+
+/**
+ * Reconcile clue marks when the puzzle advances.
+ * Only clues the extension detected as solved are pinned (with an answer).
+ * A manually selected USED mark stays a normal, reversible status.
+ */
+export function reconcileClues({ existing = {}, current = [], vanishedKeys = [], solvedAnswers = [], activeChanged = false, completed = false, now = Date.now() }) {
+  const clues = {};
+
+  current.forEach((clue, index) => {
+    const prev = existing[clue.key];
+    const pinned = prev?.pinned === true;
+    clues[clue.key] = {
+      text: clue.text,
+      currentWord: clue.currentWord,
+      order: index,
+      status: pinned ? 'used' : activeChanged ? 'none' : (prev?.status ?? 'none'),
+      ...(pinned ? { pinned: true, answer: prev.answer, solvedAt: prev.solvedAt } : {})
+    };
+  });
+
+  // Solved clues stay visible even after the site removes them from the bank.
+  for (const [key, prev] of Object.entries(existing)) {
+    if (prev?.pinned === true && !clues[key]) {
+      clues[key] = { ...prev };
+    }
+  }
+
+  solvedAnswers.forEach((answer, index) => {
+    const key = vanishedKeys[index];
+    if (!key) return;
+    const prev = clues[key] ?? existing[key] ?? {};
+    clues[key] = {
+      text: prev.text ?? key,
+      currentWord: prev.currentWord ?? '',
+      order: prev.order ?? 999,
+      status: 'used',
+      pinned: true,
+      answer,
+      solvedAt: now
+    };
+  });
+
+  if (activeChanged) {
+    for (const clue of Object.values(clues)) {
+      if (clue.pinned !== true) clue.status = 'none';
+    }
+  }
+
+  // Clean up older records that also captured the site's "Used clues" section.
+  const pinnedBases = new Set(
+    Object.values(clues)
+      .filter((clue) => clue.pinned === true)
+      .map((clue) => normalizeText(String(clue.text ?? '').split('→')[0]))
+  );
+  for (const [key, clue] of Object.entries(clues)) {
+    if (clue.pinned !== true && pinnedBases.has(normalizeText(String(clue.text ?? '').split('→')[0]))) {
+      delete clues[key];
+    }
+  }
+
+  // On a finished puzzle the site rewrites pending clues with their answers.
+  // Pin any such clue that still has an answer, then drop the rewritten duplicates.
+  if (completed) {
+    for (const [key, clue] of Object.entries(clues)) {
+      if (clue.pinned === true) continue;
+      const answerMatch = String(clue.text ?? '').match(/→\s*([A-Za-z0-9'’\- ]+?)\s*$/);
+      if (answerMatch) {
+        clues[key] = {
+          ...clue,
+          status: 'used',
+          pinned: true,
+          answer: normalizeText(answerMatch[1]),
+          solvedAt: now
+        };
+      } else {
+        delete clues[key];
+      }
+    }
+  }
+
+  return clues;
+}
+
+/**
+ * Plain-English explanation of common Raddle clue phrasings.
+ * Examples use unrelated words so they never reveal a puzzle answer.
+ */
+export function explainClue(text) {
+  const clue = normalizeText(text);
+  const lower = clue.toLowerCase();
+
+  if (/\b(append|add|insert|prepend)\b[^.]{0,50}\/\s*[a-z]\s*\/\s*sound/.test(lower)) {
+    return {
+      label: 'Sound notation',
+      text: '“/d/” means the sound, not the letter itself. Append/add means put that sound at the end of the word.',
+      example: 'e.g. “fee” + /d/ sound → “feed”'
+    };
+  }
+  if (/\bchange one letter\b/.test(lower)) {
+    return {
+      label: 'Swap one letter',
+      text: 'Replace exactly one letter with another letter. The word keeps the same length.',
+      example: 'e.g. CAT → COT'
+    };
+  }
+  if (/\bchange the vowel sound\b/.test(lower)) {
+    return {
+      label: 'Vowel sound',
+      text: 'Change a vowel so the word is pronounced differently. The spelling can change length.',
+      example: 'e.g. “cot” → “cut”'
+    };
+  }
+  if (/\b(add|append)\b[^.]{0,30}\bletter\b[^.]{0,20}\b(front|beginning|start)\b|\badd a letter to the front\b/.test(lower)) {
+    return {
+      label: 'Add to the front',
+      text: 'Put one new letter at the beginning of the word.',
+      example: 'e.g. AT → CAT'
+    };
+  }
+  if (/\bdouble\b[^.]{0,30}\bletter\b/.test(lower) && /\breverse\b/.test(lower)) {
+    return {
+      label: 'Double & reverse',
+      text: 'Write one letter twice, then read the letters backwards. The word gets one letter longer.',
+      example: 'e.g. CAT double T → CATT → TTAC'
+    };
+  }
+  if (/\b(double|triple)\b[^.]{0,30}\bletter\b/.test(lower)) {
+    return {
+      label: 'Double a letter',
+      text: 'Write one letter twice (or three times). The word gets longer.',
+      example: 'e.g. CAT double T → CATT'
+    };
+  }
+  if (/\binsert a letter\b/.test(lower)) {
+    return {
+      label: 'Insert a letter',
+      text: 'Put one new letter somewhere inside the word.',
+      example: 'e.g. CAT → CART'
+    };
+  }
+  if (/\bdrop\b[^.]{0,40}\bletter\b[^.]{0,40}\banagram\b/.test(lower)) {
+    return {
+      label: 'Drop then anagram',
+      text: 'Remove a letter, then rearrange the letters that are left.',
+      example: 'e.g. ABCD drop B → ACD → CAD'
+    };
+  }
+  if (/\banagram\b/.test(lower)) {
+    return {
+      label: 'Anagram',
+      text: 'Rearrange the same letters to make a different word.',
+      example: 'e.g. LISTEN → SILENT'
+    };
+  }
+  if (/\brhyme/.test(lower)) {
+    return {
+      label: 'Rhyme',
+      text: 'The answer sounds like the word named in the clue.',
+      example: 'e.g. GRAY → DAY'
+    };
+  }
+  if (/_{3,}/.test(clue)) {
+    return {
+      label: 'Fill the blank',
+      text: 'The blank stands for a missing word that completes the phrase.',
+      example: 'e.g. “a ____ of tea” → “cup”'
+    };
+  }
+  return null;
+}
+
+/**
+ * Conservative length check from clue wording only.
+ * Returns fits: null when the wording is not a recognized transformation,
+ * so we never guess about ambiguous clue types.
+ */
+export function analyzeClueLength(clueText, currentWord, targetLength) {
+  const clue = normalizeText(clueText).toLowerCase();
+  const source = normalizeText(currentWord);
+  if (!clue || !source || !Number.isFinite(targetLength)) {
+    return { fits: null, reason: null };
+  }
+
+  const sourceLength = [...source].filter((char) => !/\s/.test(char)).length;
+  let delta = null;
+
+  if (/\b(change|alter|swap|switch|replace)\b[^.]{0,40}\bletters?\b/.test(clue)) {
+    delta = 0;
+  } else if (/\b(add|insert|append|prepend|put)\b[^.]{0,30}\bletter\b/.test(clue)) {
+    delta = 1;
+  } else if (/\b(double|triple)\b[^.]{0,30}\bletter\b/.test(clue)) {
+    delta = /\btriple\b/.test(clue) ? 2 : 1;
+  } else if (/\b(drop|remove|delete|lose)\b[^.]{0,30}\bletter\b/.test(clue)) {
+    delta = -1;
+  } else if (/\banagram\b/.test(clue) && !/\b(drop|remove|delete|add|insert)\b/.test(clue)) {
+    delta = 0;
+  } else if (/\b(rearrange|reorder)\b/.test(clue)) {
+    delta = 0;
+  }
+
+  if (delta === null) return { fits: null, reason: null };
+
+  const expected = sourceLength + delta;
+  return { fits: expected === targetLength, reason: `${expected} letters` };
+}
+
+/** Pending clues in site order, solved clues below them in solve order. */
+export function sortCluesForDisplay(entries) {
+  return [...entries].sort((a, b) => {
+    const pinnedA = a[1]?.pinned === true;
+    const pinnedB = b[1]?.pinned === true;
+    if (pinnedA !== pinnedB) return pinnedA ? 1 : -1;
+    if (pinnedA) {
+      const solvedA = Number(a[1]?.solvedAt ?? a[1]?.order ?? 0);
+      const solvedB = Number(b[1]?.solvedAt ?? b[1]?.order ?? 0);
+      return solvedA - solvedB;
+    }
+    return Number(a[1]?.order ?? 999) - Number(b[1]?.order ?? 999);
+  });
+}
+
+/**
+ * Streak state for the reminder alarm. A day counts only as completed solves,
+ * matching the Stats view.
+ */
+export function getStreakStatus(data, now = new Date()) {
+  const today = todayKey(now);
+  const records = Object.values(data?.puzzles ?? {});
+  const completed = records.filter((r) => r.completed || r.manuallyCompleted);
+  const dates = completed.map((r) => r.date).filter(Boolean);
+  return {
+    today,
+    streak: computeStreak(dates, now),
+    playedToday: completed.some((r) => r.date === today)
+  };
+}
+
+/** Compute the next local occurrence time for a HH:MM reminder. */
+export function nextReminderTime(time, now = new Date()) {
+  const [hours, minutes] = String(time ?? '20:00')
+    .split(':')
+    .map((part) => Number(part));
+  const safeHours = Number.isFinite(hours) ? hours : 20;
+  const safeMinutes = Number.isFinite(minutes) ? minutes : 0;
+
+  const when = new Date(
+    now.getFullYear(),
+    now.getMonth(),
+    now.getDate(),
+    safeHours,
+    safeMinutes,
+    0,
+    0
+  );
+  if (when.getTime() <= now.getTime()) {
+    when.setDate(when.getDate() + 1);
+  }
+  return when.getTime();
+}
+
+export function puzzleUrl(dateKey) {
+  return `${RADDLE_ORIGIN}/${String(dateKey).replaceAll('-', '/')}`;
+}
+
+/** Pick an existing raddle.quest tab, preferring the requested window. */
+export function pickRaddleTab(tabs, windowId) {
+  const raddleTabs = (tabs ?? []).filter((tab) =>
+    String(tab?.url ?? '').startsWith(`${RADDLE_ORIGIN}/`)
+  );
+  if (!raddleTabs.length) return null;
+  return raddleTabs.find((tab) => tab.windowId === windowId) ?? raddleTabs[0];
+}

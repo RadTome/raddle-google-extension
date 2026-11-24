@@ -1,0 +1,49 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Small tile</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body {
+      width: 440px; height: 280px;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #fff;
+      background:
+        radial-gradient(circle at 85% 20%, rgba(245,158,11,.45), transparent 40%),
+        radial-gradient(circle at 15% 90%, rgba(16,185,129,.35), transparent 45%),
+        linear-gradient(135deg, #2e1065, #1e3a8a 55%, #064e3b);
+      padding: 22px 24px;
+      position: relative;
+    }
+    body::after {
+      content: "";
+      position: absolute; inset: 0;
+      background-image: radial-gradient(circle, rgba(253,230,138,.18) 1px, transparent 1.5px);
+      background-size: 22px 22px;
+      pointer-events: none;
+    }
+    .row { display: flex; align-items: center; gap: 14px; position: relative; z-index: 1; }
+    img { width: 64px; height: 64px; border-radius: 16px; box-shadow: 0 0 0 3px rgba(253,230,138,.35), 0 10px 24px rgba(0,0,0,.4); }
+    h1 { margin: 0; font-size: 30px; line-height: 1; letter-spacing: -.03em; background: linear-gradient(90deg,#fde68a,#fbbf24,#fff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .sub { margin-top: 6px; font-size: 12px; letter-spacing: .16em; color: #c4b5fd; font-weight: 800; }
+    p { margin: 20px 0 0; font-size: 14px; color: #e9d5ff; line-height: 1.5; position: relative; z-index: 1; }
+    .chips { display: flex; gap: 8px; margin-top: 14px; position: relative; z-index: 1; }
+    .chip { padding: 5px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; border: 1px solid rgba(253,230,138,.5); background: rgba(255,255,255,.1); }
+    .trophy { position: absolute; right: 22px; bottom: 14px; font-size: 58px; filter: drop-shadow(0 6px 12px rgba(245,158,11,.5)); }
+  </style>
+</head>
+<body>
+  <div class="row">
+    <img src="../icons/icon128.png" alt="" />
+    <div>
+      <h1>RADDLE<br />COMPANION</h1>
+      <div class="sub">⚔ YOUR QUEST HELPED</div>
+    </div>
+  </div>
+  <p>Clues, notes, stats, streaks &amp; a victory celebration — without giving away answers.</p>
+  <div class="chips"><span class="chip">✦ Clue marks</span><span class="chip">🔥 Streaks</span><span class="chip">📜 Archive</span></div>
+  <div class="trophy">🏆</div>
+</body>
+</html>

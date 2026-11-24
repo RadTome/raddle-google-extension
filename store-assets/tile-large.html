@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Large tile</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; height: 100%; overflow: hidden; }
+    body {
+      width: 920px; height: 680px;
+      font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+      color: #fff;
+      background:
+        radial-gradient(circle at 78% 18%, rgba(245,158,11,.42), transparent 35%),
+        radial-gradient(circle at 12% 88%, rgba(16,185,129,.3), transparent 40%),
+        linear-gradient(135deg, #2e1065, #1e3a8a 52%, #064e3b);
+      padding: 54px 56px;
+      position: relative;
+    }
+    body::after {
+      content: "";
+      position: absolute; inset: 0;
+      background-image: radial-gradient(circle, rgba(253,230,138,.16) 1px, transparent 1.5px);
+      background-size: 26px 26px;
+      pointer-events: none;
+    }
+    .content { position: relative; z-index: 1; display: grid; grid-template-columns: 1fr 360px; gap: 46px; align-items: center; height: 100%; }
+    .brand { display: flex; align-items: center; gap: 20px; }
+    img { width: 92px; height: 92px; border-radius: 22px; box-shadow: 0 0 0 4px rgba(253,230,138,.35), 0 14px 32px rgba(0,0,0,.45); }
+    h1 { margin: 0; font-size: 46px; line-height: .98; letter-spacing: -.035em; background: linear-gradient(90deg,#fde68a,#fbbf24,#fff); -webkit-background-clip: text; background-clip: text; color: transparent; }
+    .sub { margin-top: 10px; font-size: 13px; letter-spacing: .22em; color: #c4b5fd; font-weight: 800; }
+    p { font-size: 17px; color: #e9d5ff; line-height: 1.6; max-width: 420px; margin: 28px 0 0; }
+    .feature { margin-top: 12px; font-size: 14px; color: #fde68a; font-weight: 700; }
+    .mock {
+      border-radius: 18px;
+      border: 1px solid rgba(253,230,138,.55);
+      background: linear-gradient(180deg, rgba(255,255,255,.16), rgba(255,255,255,.05));
+      box-shadow: 0 24px 60px rgba(0,0,0,.45);
+      padding: 22px;
+      -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px);
+    }
+    .mock-head { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: #c4b5fd; font-weight: 700; }
+    .mock-title { margin: 14px 0; font-size: 24px; font-weight: 800; color: #fff; }
+    .clue { padding: 12px 0; border-top: 1px solid rgba(255,255,255,.16); font-size: 13px; display: flex; justify-content: space-between; gap: 10px; }
+    .clue b { color: #c7d2fe; }
+    .yes { color: #1c1917; background: linear-gradient(135deg,#fde68a,#fbbf24); padding: 3px 8px; border-radius: 6px; font-size: 10px; font-weight: 800; }
+    .no { color: #fff; background: linear-gradient(135deg,#f87171,#be123c); padding: 3px 8px; border-radius: 6px; font-size: 10px; font-weight: 800; }
+    .win { margin-top: 18px; text-align: center; font-size: 22px; font-weight: 800; color: #fcd34d; }
+    .trophy { position: absolute; right: 44px; bottom: 20px; font-size: 74px; filter: drop-shadow(0 8px 16px rgba(245,158,11,.5)); }
+  </style>
+</head>
+<body>
+  <div class="content">
+    <div>
+      <div class="brand">
+        <img src="../icons/icon128.png" alt="" />
+        <div>
+          <h1>RADDLE<br />COMPANION</h1>
+          <div class="sub">⚔ A BETTER WAY TO PLAY</div>
+        </div>
+      </div>
+      <p>Organize clues, keep notes, build streaks, browse the archive, and celebrate every solve — all from a beautiful side panel.</p>
+      <div class="feature">✦ No spoilers · No answers · Just better thinking</div>
+    </div>
+    <div class="mock">
+      <div class="mock-head"><span>CLUE BANK</span><span>Filter by length ✓</span></div>
+      <div class="mock-title">WELL → COME</div>
+      <div class="clue"><b>Drop the last letter from WINE to arrive</b><span class="yes">COULD BE IT</span></div>
+      <div class="clue"><b>Double a letter in WINE and reverse it</b><span class="no">NOT THIS ONE</span></div>
+      <div class="clue"><b>Change one letter in DONE to get a dog</b><span>USED → BONE</span></div>
+      <div class="win">🏆 QUEST COMPLETE!</div>
+    </div>
+  </div>
+  <div class="trophy">🏆</div>
+</body>
+</html>

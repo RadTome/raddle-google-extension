@@ -1,0 +1,80 @@
+# Raddle Companion
+
+A Chrome (Manifest V3) extension that helps you play [raddle.quest](https://raddle.quest/) without giving away answers.
+
+## What it does
+
+- **Today panel** — automatically detects the open puzzle (number, date, theme, start → end word, rung lengths, active rung, and the visible clue bank).
+- **Compact status** — puzzle metadata, running timer, hint count, and in-progress/complete state. The site already shows the ladder itself, so the panel does not duplicate it.
+- **Victory celebration** — when the site marks a puzzle complete, the side panel is taken over by an animated confetti/trophy celebration with quest stats. Dismiss with the button or Escape; toggle it off in Settings.
+- **Quest theme** — a colorful adventure-style UI with a violet/gold header, gem markers, themed tab icons (`⚔ 📜 🏆 ⚙`), and gold/emerald/violet accents. Works in both light and dark mode.
+- **Theme sync** — the side panel follows raddle.quest's light/dark UI toggle automatically; when no puzzle tab is available it falls back to your OS preference.
+- **Clue bank scratchpad** — each clue has a colored button that cycles `Mark → Maybe → Crossed out → Used`. Unsolved marks reset automatically when you advance to the next rung; when a rung is solved, its clue moves below the pending clues in solve order and is pinned as `USED` with the answer shown. Pending clues stay in the site's original order. Marking `USED` by hand is a normal, reversible mark — only clues the extension detects as solved are pinned. Clues are keyed by their text with the highlighted word replaced by `^`, so used clues stay matched even as the site rewrites anchors.
+- **Rung scratchpad** — optional per-rung candidate word + notes, hidden behind a **Notes** button in the puzzle card. It follows the active rung until you pin another one.
+- **Local stats** — completed puzzles, consecutive-day streak, average solve time, hint-free solves, and saved notes/marks.
+- **Hint counter** — counts presses of the site's lightbulb "Show hint" button (optional, local only).
+- **Daily reminder** — opt-in Chrome notification at a time you choose, with a deep link to raddle.quest.
+- **Clue explainer** — adds a plain-English note and a harmless example for common phrasings like `/d/ sound`, `change one letter`, `anagram`, and `insert a letter`. Toggleable in the Clue bank header; examples never use puzzle answers.
+- **Length filter** — flags clues as `NOT THIS ONE` when the wording implies a different answer length than the selected rung, and `COULD BE IT` when the length matches (e.g. "change one letter" keeps the length, "add/insert a letter" adds one, "drop a letter" removes one). Uses only clue text and lengths — never answers. Toggleable in the Clue bank header.
+- **Streak saver** — when enabled, the reminder warns you if you have an active streak and today's puzzle isn't solved yet, or confirms the streak is secure once you've solved it. A day counts only when its puzzle is completed (or marked complete).
+- **Archive explorer** — searchable, metadata-only view of past puzzles using the site's public theme manifest (theme, date, start → end words). No answer data is fetched or shown.
+- **Export / import** — all data lives in `chrome.storage.local`; back it up or move it as JSON.
+
+It deliberately **never reads the site's answer YAML**, never auto-solves, and sends nothing anywhere.
+
+## Install (unpacked)
+
+1. Open `chrome://extensions/`.
+2. Turn on **Developer mode** (top right).
+3. Click **Load unpacked** and select this folder.
+4. Click the Raddle Companion toolbar icon. The extension focuses an existing `raddle.quest` tab (in the current window when possible) or opens a new one, then opens the side panel. On Chrome 141+, opening the panel from Chrome's own side-panel menu does the same thing.
+
+If the puzzle tab was already open before you installed or reloaded the extension, the panel injects its read-only observer automatically — no page refresh needed.
+
+Requires Chrome 114+ for `chrome.sidePanel`.
+
+## Permissions
+
+| Permission | Why |
+| --- | --- |
+| `storage` | Notes, clue marks, stats, settings |
+| `alarms` + `notifications` | Optional daily reminder |
+| `sidePanel` | Persistent companion UI |
+| `tabs` | Find the active raddle.quest tab and ask its content script for state |
+| `scripting` | Inject the read-only content script into a tab that was already open |
+| `https://raddle.quest/*` | Inject the read-only content script and fetch public theme metadata |
+
+## Development
+
+No build step or dependencies. The code is plain ES modules and classic content scripts.
+
+```sh
+npm test        # pure helper tests via node:test
+npm run icons   # regenerate PNG icons (Python stdlib only)
+```
+
+After editing, reload the extension at `chrome://extensions/`, then reload the raddle.quest tab.
+
+### Structure
+
+```text
+manifest.json
+background/service-worker.js   reminder alarm, hint counting, panel behavior
+content/parser.js              read-only DOM -> puzzle state
+content/index.js               MutationObserver + message bridge
+shared/helpers.js              pure helpers (dates, stats, formatting)
+shared/store.js                chrome.storage.local wrapper
+sidepanel/                     side panel UI
+tests/helpers.test.js
+scripts/generate-icons.py
+```
+
+### Selector maintenance
+
+The parser depends on raddle.quest's current DOM hooks: `#game-area`, `#ladder-step-N`, `.raddle-rung-current-answer`, `.raddle-clue-question`, `input[placeholder*="("]`, and the `Show hint` button. If the site changes its markup, update `content/parser.js` and add a fixture-based test.
+
+## Privacy
+
+Everything is stored locally in your Chrome profile. There is no account, analytics, telemetry, or remote code. The only network request the extension makes is to `https://raddle.quest/data/theme-manifest.json` for the archive explorer, and that response is cached locally for seven days.
+
+Unofficial companion; not affiliated with The Mystery League.
