@@ -49,7 +49,7 @@ Requires Chrome 114+ for `chrome.sidePanel`.
 No build step or dependencies. The code is plain ES modules and classic content scripts.
 
 ```sh
-npm test        # pure helper tests via node:test
+npm test        # dependency-free unit and regression tests via node:test
 npm run icons   # regenerate PNG icons (Python stdlib only)
 ```
 
@@ -65,7 +65,7 @@ content/index.js               MutationObserver + message bridge
 shared/helpers.js              pure helpers (dates, stats, formatting)
 shared/store.js                chrome.storage.local wrapper
 sidepanel/                     side panel UI
-tests/helpers.test.js
+tests/                         helper, parser, store and background tests
 scripts/generate-icons.py
 ```
 

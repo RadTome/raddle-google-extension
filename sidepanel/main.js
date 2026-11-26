@@ -4,20 +4,71 @@ import {
   computeStats,
   explainClue,
   formatDuration,
+  isValidReminderTime,
+  pickRaddleTab,
   puzzleUrl,
   reconcileClues,
   sortCluesForDisplay,
   todayKey
 } from '../shared/helpers.js';
-import { getStore, updateStore } from '../shared/store.js';
+import { clearStore, getStore, updateStore } from '../shared/store.js';
 
 const $ = (selector) => document.querySelector(selector);
 
 let currentState = null;
 let lastRecord = null;
 let archiveThemes = null;
+// Every mutation/rendering task runs through one chain so renders cannot be
+// stale and quick clicks cannot interleave their store writes.
 let stateQueue = Promise.resolve();
+let uiGeneration = 0;
+let clearing = false;
+let lastRealActiveIndex = -1;
+const pendingRungEdits = new Map();
 let noteSaveTimer = null;
+
+function enqueue(task) {
+  const epoch = uiGeneration;
+  const run = stateQueue.then(() => {
+    // Check at execution time too: state messages arriving mid-clear must not
+    // write data the user just asked to delete.
+    if (clearing || epoch !== uiGeneration) return undefined;
+    return task();
+  });
+  stateQueue = run.catch((error) => console.warn('[Raddle Companion] task failed', error));
+  return run;
+}
+
+/** Fire-and-forget work that should log, never reject silently. */
+function soft(task) {
+  return Promise.resolve(task).catch((error) => console.warn('[Raddle Companion]', error));
+}
+
+/** Persist all pending scratchpad edits; captured per puzzle, never by currentState. */
+async function flushRungEdits() {
+  clearTimeout(noteSaveTimer);
+  noteSaveTimer = null;
+  const edits = [...pendingRungEdits.values()];
+  pendingRungEdits.clear();
+  if (!edits.length) return;
+  await updateStore((data) => {
+    for (const { key, rungIndex, field, value } of edits) {
+      const record = data.puzzles[key];
+      if (!record) continue;
+      record.rungs ??= [];
+      record.rungs[rungIndex] ??= {};
+      record.rungs[rungIndex][field] = value;
+      record.updatedAt = Date.now();
+    }
+  });
+}
+
+function scheduleRungEdit(key, rungIndex, field, value) {
+  pendingRungEdits.set(`${key}|${rungIndex}|${field}`, { key, rungIndex, field, value });
+  clearTimeout(noteSaveTimer);
+  noteSaveTimer = setTimeout(() => void enqueue(flushRungEdits), 200);
+}
+
 let selectedRungIndex = null;
 let selectedRungKey = null;
 let rungSelectionPinned = false;
@@ -69,16 +120,22 @@ function switchTab(name) {
   document.querySelectorAll('.view').forEach((view) => {
     view.classList.toggle('active', view.id === `view-${name}`);
   });
-  if (name === 'archive') void renderArchive();
-  if (name === 'stats') void renderStats();
-  if (name === 'settings') void loadSettings();
+  if (name === 'archive') soft(renderArchive());
+  if (name === 'stats') soft(renderStats());
+  if (name === 'settings') soft(loadSettings());
 }
 
 /* ---------- page connection ---------- */
 async function getRaddleTab() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (tab && String(tab.url ?? '').startsWith(`${RADDLE_ORIGIN}/`)) return tab;
-  return null;
+  const tabs = await chrome.tabs.query({ url: `${RADDLE_ORIGIN}/*` });
+  if (!tabs.length) return null;
+  let windowId;
+  try {
+    windowId = (await chrome.windows?.getCurrent?.())?.id;
+  } catch (_) {
+    // Window lookup is optional; pickRaddleTab falls back to the first tab.
+  }
+  return pickRaddleTab(tabs, windowId);
 }
 
 async function askTabForState(tabId) {
@@ -106,11 +163,13 @@ async function ensureContentScript(tabId) {
 async function refreshState() {
   const tab = await getRaddleTab();
   if (!tab) {
-    currentState = null;
-    lastRecord = null;
-    applyColorScheme(systemColorScheme());
-    $('#connection').textContent = 'Open raddle.quest to begin';
-    renderToday();
+    void enqueue(async () => {
+      currentState = null;
+      lastRecord = null;
+      applyColorScheme(systemColorScheme());
+      $('#connection').textContent = 'Open raddle.quest to begin';
+      await renderToday();
+    });
     return;
   }
 
@@ -128,14 +187,17 @@ async function refreshState() {
     return;
   }
 
-  currentState = null;
-  lastRecord = null;
-  applyColorScheme(systemColorScheme());
-  $('#connection').textContent = 'Could not connect — reload raddle.quest';
-  renderToday();
+  void enqueue(async () => {
+    currentState = null;
+    lastRecord = null;
+    applyColorScheme(systemColorScheme());
+    $('#connection').textContent = 'Could not connect — reload raddle.quest';
+    await renderToday();
+  });
 }
 
 function handleState(state) {
+  if (clearing) return;
   const previousState = currentState;
   currentState = state;
   applyColorScheme(state.colorScheme ?? systemColorScheme());
@@ -143,18 +205,17 @@ function handleState(state) {
     selectedRungKey = state.key;
     selectedRungIndex = null;
     rungSelectionPinned = false;
+    lastRealActiveIndex = -1;
   }
   $('#connection').textContent = state.num
     ? `Tracking Raddle #${state.num}`
     : 'Tracking today’s puzzle';
 
-  stateQueue = stateQueue
-    .then(async () => {
-      await mergeState(state, previousState);
-      renderToday();
-      await maybeCelebrate(state);
-    })
-    .catch((error) => console.warn('[Raddle Companion] merge failed', error));
+  void enqueue(async () => {
+    await mergeState(state, previousState);
+    await renderToday();
+    await maybeCelebrate(state);
+  });
 }
 
 async function mergeState(state, previousState) {
@@ -164,25 +225,39 @@ async function mergeState(state, previousState) {
     const samePuzzle = previousState?.key === state.key;
 
     const previousRungs = previousState?.rungs ?? [];
-    const solvedAnswers = samePuzzle
-      ? (state.rungs ?? [])
-          .filter(
-            (rung) =>
-              !rung.isAnchor &&
-              rung.displayText &&
-              !previousRungs.find((prev) => prev.index === rung.index)?.displayText
-          )
-          .map((rung) => rung.displayText)
+    const newlySolved = samePuzzle
+      ? (state.rungs ?? []).filter(
+          (rung) =>
+            !rung.isAnchor &&
+            rung.displayText &&
+            !previousRungs.find((prev) => prev.index === rung.index)?.displayText
+        )
       : [];
 
     const currentKeys = new Set((state.clues ?? []).map((clue) => clue.key));
-    const vanishedKeys = samePuzzle
-      ? (previousState.clues ?? []).filter((clue) => !currentKeys.has(clue.key)).map((clue) => clue.key)
+    const vanished = samePuzzle
+      ? (previousState.clues ?? []).filter((clue) => !currentKeys.has(clue.key))
       : [];
 
+    // Answers and vanished clues are zipped by position; pin only when the
+    // counts agree, never when a clue vanished for an unrelated reason.
+    const unambiguous = vanished.length > 0 && vanished.length === newlySolved.length;
+    const vanishedKeys = unambiguous ? vanished.map((clue) => clue.key) : [];
+    const solvedAnswers = unambiguous ? newlySolved.map((rung) => rung.displayText) : [];
+
+    // Compare only against the last *real* active index: a -1 broadcast during
+    // a site re-render must not mask the next genuine advance (either
+    // direction, since upward puzzles move to lower indices).
+    const activeIndex = state.activeIndex;
     const activeChanged = Boolean(
-      samePuzzle && previousState.activeIndex !== state.activeIndex
+      samePuzzle &&
+        Number.isInteger(activeIndex) &&
+        activeIndex >= 0 &&
+        lastRealActiveIndex >= 0 &&
+        activeIndex !== lastRealActiveIndex
     );
+    if (Number.isInteger(activeIndex) && activeIndex >= 0) lastRealActiveIndex = activeIndex;
+    const siteCompleted = Boolean(state.completed);
 
     const clues = reconcileClues({
       existing: existing.clues ?? {},
@@ -190,9 +265,7 @@ async function mergeState(state, previousState) {
       vanishedKeys,
       solvedAnswers,
       activeChanged,
-      completed: Boolean(
-        state.completed || existing.completed || existing.completedAt || existing.manuallyCompleted
-      )
+      siteCompleted
     });
 
     const rungs = (state.rungs ?? []).map((rung, index) => ({
@@ -236,6 +309,8 @@ async function mergeState(state, previousState) {
 
 /* ---------- today view ---------- */
 async function renderToday() {
+  // Persist anything typed since the last debounce before rebuilding inputs.
+  await flushRungEdits();
   const puzzleCard = $('#puzzle-card');
   const empty = $('#today-empty');
   const clueList = $('#clue-list');
@@ -248,6 +323,7 @@ async function renderToday() {
     clear(clueList);
     clear(rungTabs);
     clear(rungCurrent);
+    clear($('#clue-summary'));
     $('#rung-card').classList.add('hidden');
     empty.classList.remove('hidden');
     empty.textContent = 'Open a Raddle puzzle on raddle.quest and this panel will fill in automatically.';
@@ -258,7 +334,15 @@ async function renderToday() {
   const data = await getStore();
   const record = data.puzzles[currentState.key];
   lastRecord = record ?? null;
-  if (!record) return;
+  if (!record) {
+    clear(puzzleCard);
+    clear(clueList);
+    clear(rungTabs);
+    clear(rungCurrent);
+    $('#rung-card').classList.add('hidden');
+    clear($('#clue-summary'));
+    return;
+  }
 
   ensureSelectedRung();
   rungNotesOpen = data.settings.rungNotesOpen !== false;
@@ -285,19 +369,19 @@ function renderPuzzleCard(record) {
     type: 'button',
     class: record.completed ? '' : 'primary',
     text: `🏆 ${markLabel}`,
-    onclick: () => void toggleManualComplete()
+    onclick: () => void enqueue(toggleManualComplete)
   });
   const notesButton = h('button', {
     type: 'button',
     class: 'notes-toggle',
     'aria-expanded': String(rungNotesOpen),
     text: `🗺 Notes ${rungNotesOpen ? '▾' : '▸'}`,
-    onclick: () => void toggleRungNotes()
+    onclick: () => void enqueue(toggleRungNotes)
   });
   const resetButton = h('button', {
     type: 'button',
     text: 'Reset local data',
-    onclick: () => void resetPuzzle()
+    onclick: () => void enqueue(resetPuzzle)
   });
 
   card.append(
@@ -368,6 +452,7 @@ function renderClues(record, settings = {}) {
   let possibleByLength = 0;
 
   for (const [key, clue] of entries) {
+    if (!clue || typeof clue !== 'object' || Array.isArray(clue)) continue;
     const status = clue.status ?? 'none';
     if (status in counts) counts[status] += 1;
 
@@ -432,7 +517,7 @@ function renderClues(record, settings = {}) {
     h('button', {
       type: 'button',
       text: 'Clear marks',
-      onclick: () => void clearClueMarks()
+      onclick: () => void enqueue(clearClueMarks)
     })
   );
 }
@@ -444,7 +529,7 @@ async function clearClueMarks() {
     const record = data.puzzles[currentState.key];
     if (!record) return;
     for (const clue of Object.values(record.clues ?? {})) {
-      if (clue.pinned !== true) clue.status = 'none';
+      if (clue && typeof clue === 'object' && clue.pinned !== true) clue.status = 'none';
     }
     record.updatedAt = Date.now();
   });
@@ -470,6 +555,19 @@ function ensureSelectedRung() {
 function renderRungScratchpad(record) {
   const tabs = $('#rung-tabs');
   const current = $('#rung-current');
+  // Rebuilding the fields on every state message must not steal the caret.
+  const active = document.activeElement;
+  const focusedField =
+    active && current.contains(active) && active.dataset?.field
+      ? {
+          puzzleKey: active.dataset.puzzleKey ?? null,
+          rung: active.dataset.rung,
+          field: active.dataset.field,
+          value: typeof active.value === 'string' ? active.value : null,
+          start: active.selectionStart,
+          end: active.selectionEnd
+        }
+      : null;
   clear(tabs);
   clear(current);
 
@@ -500,6 +598,16 @@ function renderRungScratchpad(record) {
   const rung = middle.find((option) => option.index === selectedRungIndex) ?? middle[0];
   selectedRungIndex = rung.index;
   const saved = record.rungs?.[rung.index] ?? {};
+  const live =
+    focusedField &&
+    focusedField.puzzleKey === record.key &&
+    Number(focusedField.rung) === rung.index
+      ? focusedField
+      : null;
+  // Use the live field value: a keystroke landing while the store write is in
+  // flight must not be replaced by the older snapshot read from storage.
+  const guess = live?.field === 'guess' && live.value !== null ? live.value : (saved.guess ?? '');
+  const note = live?.field === 'note' && live.value !== null ? live.value : (saved.note ?? '');
   const stateLabel = rung.displayText ? 'solved' : rung.active ? 'current' : 'open';
 
   current.append(
@@ -511,8 +619,9 @@ function renderRungScratchpad(record) {
     ),
     h('input', {
       type: 'text',
-      value: saved.guess ?? '',
+      value: guess,
       placeholder: 'Candidate word',
+      'data-puzzle-key': record.key,
       'data-rung': rung.index,
       'data-field': 'guess'
     }),
@@ -520,22 +629,39 @@ function renderRungScratchpad(record) {
       'textarea',
       {
         placeholder: 'Notes for this rung…',
+        'data-puzzle-key': record.key,
         'data-rung': rung.index,
         'data-field': 'note'
       },
-      saved.note ?? ''
+      note
     ),
     h('div', { class: 'rung-actions' },
       h('button', {
         type: 'button',
         text: 'Follow current rung',
-        onclick: () => {
+        onclick: () => void enqueue(async () => {
           rungSelectionPinned = false;
-          void renderToday();
-        }
+          await renderToday();
+        })
       })
     )
   );
+
+  if (live) {
+    const replacement = current.querySelector(
+      `[data-rung="${live.rung}"][data-field="${live.field}"]`
+    );
+    if (replacement) {
+      replacement.focus();
+      if (Number.isInteger(live.start)) {
+        try {
+          replacement.setSelectionRange(live.start, live.end);
+        } catch (_) {
+          // setSelectionRange is unsupported on some input types.
+        }
+      }
+    }
+  }
 }
 
 function updateTimer() {
@@ -607,13 +733,16 @@ function dismissCelebration() {
 async function maybeCelebrate(state) {
   if (!state?.completed || celebrationActive) return;
   const data = await getStore();
-  if (data.settings.celebrationsEnabled === false) return;
   const record = data.puzzles[state.key];
   if (!record?.completed || record.celebratedAt) return;
 
+  // Mark it seen even when the setting is off, so re-enabling does not replay
+  // a celebration for an already-celebrated puzzle.
   await updateStore((storeData) => {
-    storeData.puzzles[state.key].celebratedAt = Date.now();
+    const stored = storeData.puzzles[state.key];
+    if (stored && !stored.celebratedAt) stored.celebratedAt = Date.now();
   });
+  if (data.settings.celebrationsEnabled === false) return;
   showCelebration(record, data);
 }
 
@@ -642,6 +771,13 @@ async function toggleManualComplete() {
 async function resetPuzzle() {
   if (!currentState) return;
   if (!window.confirm('Clear notes, clue marks, and progress for this puzzle?')) return;
+  for (const [id, edit] of pendingRungEdits) {
+    if (edit.key === currentState.key) pendingRungEdits.delete(id);
+  }
+  if (!pendingRungEdits.size) {
+    clearTimeout(noteSaveTimer);
+    noteSaveTimer = null;
+  }
   await updateStore((data) => {
     delete data.puzzles[currentState.key];
   });
@@ -650,10 +786,20 @@ async function resetPuzzle() {
 }
 
 /* ---------- archive ---------- */
+/** Only allow ordinary https links from the remote manifest into this page. */
+function safeExternalUrl(value) {
+  try {
+    const url = new URL(String(value ?? ''));
+    return url.protocol === 'https:' ? url.href : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function puzzleDateFromMetadata(puzzle) {
   const [year, month] = String(puzzle.month ?? '').split('-');
-  const day = String(puzzle.slug ?? '').match(/^(\d{2})/)?.[1] ?? '01';
-  return year && month ? `${year}-${month}-${day}` : null;
+  const day = String(puzzle.slug ?? '').match(/^(\d{2})(?=-|$)/)?.[1] ?? '01';
+  return /^\d{4}$/.test(year) && /^\d{2}$/.test(month) ? `${year}-${month}-${day}` : null;
 }
 
 async function loadArchive() {
@@ -662,24 +808,42 @@ async function loadArchive() {
     return cached.themes;
   }
 
-  const response = await fetch(`${RADDLE_ORIGIN}/data/theme-manifest.json`, { cache: 'no-store' });
+  const response = await fetch(`${RADDLE_ORIGIN}/data/theme-manifest.json`, {
+    cache: 'no-store',
+    signal: AbortSignal.timeout(10_000)
+  });
   if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  const json = await response.json();
+  const text = await response.text();
+  if (text.length > 2_000_000) throw new Error('Archive manifest too large');
+  const json = JSON.parse(text);
+  const rawThemes = json?.themes;
+  if (!rawThemes || typeof rawThemes !== 'object' || Array.isArray(rawThemes)) {
+    throw new Error('Unexpected archive manifest');
+  }
 
-  const themes = Object.entries(json?.themes ?? {}).map(([slug, theme]) => ({
-    slug,
-    name: theme.name ?? slug,
-    about: theme.about ?? '',
-    count: theme.count ?? theme.puzzles?.length ?? 0,
-    linkURL: theme.linkURL ?? null,
-    linkText: theme.linkText ?? 'Read more',
-    puzzles: (theme.puzzles ?? []).map((puzzle) => ({
-      num: puzzle.num,
-      fromWord: puzzle.fromWord,
-      toWord: puzzle.toWord,
-      date: puzzleDateFromMetadata(puzzle)
-    }))
-  }));
+  const themes = Object.entries(rawThemes)
+    .slice(0, 5000)
+    .map(([slug, value]) => {
+      const theme = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+      const puzzles = Array.isArray(theme.puzzles) ? theme.puzzles.slice(0, 2000) : [];
+      return {
+        slug,
+        name: typeof theme.name === 'string' ? theme.name : slug,
+        about: typeof theme.about === 'string' ? theme.about : '',
+        count: Number.isFinite(theme.count) ? theme.count : puzzles.length,
+        linkURL: safeExternalUrl(theme.linkURL),
+        linkText: typeof theme.linkText === 'string' ? theme.linkText : 'Read more',
+        puzzles: puzzles.map((puzzle) => {
+          const p = puzzle && typeof puzzle === 'object' && !Array.isArray(puzzle) ? puzzle : {};
+          return {
+            num: p.num,
+            fromWord: typeof p.fromWord === 'string' ? p.fromWord : null,
+            toWord: typeof p.toWord === 'string' ? p.toWord : null,
+            date: puzzleDateFromMetadata(p)
+          };
+        })
+      };
+    });
   themes.sort((a, b) => (b.puzzles[0]?.num ?? 0) - (a.puzzles[0]?.num ?? 0));
 
   await updateStore((data) => {
@@ -710,13 +874,14 @@ function renderThemeList() {
 
   const matched = (archiveThemes ?? []).filter((theme) => {
     if (!query) return true;
+    const puzzles = Array.isArray(theme?.puzzles) ? theme.puzzles : [];
     const haystack = [
-      theme.name,
-      theme.about,
-      ...theme.puzzles.flatMap((puzzle) => [
-        String(puzzle.num ?? ''),
-        puzzle.fromWord ?? '',
-        puzzle.toWord ?? ''
+      theme?.name ?? '',
+      theme?.about ?? '',
+      ...puzzles.flatMap((puzzle) => [
+        String(puzzle?.num ?? ''),
+        puzzle?.fromWord ?? '',
+        puzzle?.toWord ?? ''
       ])
     ]
       .join(' ')
@@ -738,18 +903,20 @@ function renderThemeList() {
       h('h4', {}, `${theme.name} · ${theme.count}`)
     );
     if (theme.about) themeCard.append(h('p', { class: 'theme-about', text: theme.about }));
-    if (theme.linkURL) {
+    // Revalidate cached links too — an old poisoned cache must stay harmless.
+    const link = safeExternalUrl(theme.linkURL);
+    if (link) {
       themeCard.append(
         h('a', {
           class: 'meta-link',
-          href: theme.linkURL,
+          href: link,
           target: '_blank',
           rel: 'noopener noreferrer',
           text: theme.linkText
         })
       );
     }
-    for (const puzzle of theme.puzzles) {
+    for (const puzzle of Array.isArray(theme.puzzles) ? theme.puzzles : []) {
       if (!puzzle.date) continue;
       themeCard.append(
         h(
@@ -839,11 +1006,11 @@ async function loadSettings() {
 }
 
 function sendReminderSettings() {
-  void chrome.runtime.sendMessage({
+  soft(chrome.runtime.sendMessage({
     type: 'RADDLE_SET_REMINDER',
     enabled: $('#reminder-enabled').checked,
     time: $('#reminder-time').value
-  });
+  }));
 }
 
 async function exportData() {
@@ -854,26 +1021,68 @@ async function exportData() {
   document.body.append(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // Revoking in the same tick can cancel the download in some browsers.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+}
+
+const IMPORT_SETTING_TYPES = {
+  reminderEnabled: 'boolean',
+  reminderTime: 'string',
+  trackHints: 'boolean',
+  streakAlertsEnabled: 'boolean',
+  lengthFilterEnabled: 'boolean',
+  clueExplanationsEnabled: 'boolean',
+  rungNotesOpen: 'boolean',
+  celebrationsEnabled: 'boolean'
+};
+
+function sanitizeImportedData(parsed) {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Not a Raddle Companion export');
+  }
+  if (!parsed.puzzles || typeof parsed.puzzles !== 'object' || Array.isArray(parsed.puzzles)) {
+    throw new Error('Invalid puzzles in export');
+  }
+
+  const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+  const puzzles = {};
+  let puzzleCount = 0;
+  for (const [key, record] of Object.entries(parsed.puzzles)) {
+    if (UNSAFE_KEYS.has(key)) continue;
+    if (!record || typeof record !== 'object' || Array.isArray(record)) continue;
+    puzzleCount += 1;
+    if (puzzleCount > 10_000) throw new Error('Too many puzzles in export');
+    puzzles[key] = record;
+  }
+
+  const raw = parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
+    ? parsed.settings
+    : {};
+  const settings = {};
+  for (const [key, type] of Object.entries(IMPORT_SETTING_TYPES)) {
+    if (typeof raw[key] !== type) continue;
+    if (key === 'reminderTime' && !isValidReminderTime(raw[key])) continue;
+    settings[key] = raw[key];
+  }
+  return { settings, puzzles };
 }
 
 async function importData(file) {
   if (!file) return;
   try {
+    if (file.size > 10 * 1024 * 1024) throw new Error('Import file is too large');
     const parsed = JSON.parse(await file.text());
-    if (!parsed || typeof parsed !== 'object' || !parsed.puzzles) {
-      throw new Error('Not a Raddle Companion export');
-    }
+    const { settings, puzzles } = sanitizeImportedData(parsed);
     await updateStore((data) => {
-      data.settings = { ...data.settings, ...(parsed.settings ?? {}) };
-      data.puzzles = { ...data.puzzles, ...parsed.puzzles };
+      data.settings = { ...data.settings, ...settings };
+      data.puzzles = { ...data.puzzles, ...puzzles };
     });
-    const settings = (await getStore()).settings;
-    void chrome.runtime.sendMessage({
+    const storedSettings = (await getStore()).settings;
+    soft(chrome.runtime.sendMessage({
       type: 'RADDLE_SET_REMINDER',
-      enabled: settings.reminderEnabled,
-      time: settings.reminderTime
-    });
+      enabled: storedSettings.reminderEnabled,
+      time: storedSettings.reminderTime
+    }));
     await loadSettings();
     await renderToday();
     window.alert('Import complete.');
@@ -890,18 +1099,22 @@ document.querySelectorAll('.tab').forEach((button) => {
 $('#clue-list').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-clue-key]');
   if (!(button instanceof HTMLButtonElement) || !currentState) return;
+  const puzzleKey = currentState.key;
   const key = button.dataset.clueKey;
 
-  void updateStore((data) => {
-    const record = data.puzzles[currentState.key];
-    if (!record) return;
-    record.clues ??= {};
-    record.clues[key] ??= {};
-    const current = record.clues[key].status ?? 'none';
-    const nextIndex = (CLUE_STATUS_ORDER.indexOf(current) + 1) % CLUE_STATUS_ORDER.length;
-    record.clues[key].status = CLUE_STATUS_ORDER[nextIndex];
-    record.updatedAt = Date.now();
-  }).then(() => renderToday());
+  void enqueue(async () => {
+    await updateStore((data) => {
+      const record = data.puzzles[puzzleKey];
+      if (!record) return;
+      record.clues ??= {};
+      record.clues[key] ??= {};
+      const current = record.clues[key].status ?? 'none';
+      const nextIndex = (CLUE_STATUS_ORDER.indexOf(current) + 1) % CLUE_STATUS_ORDER.length;
+      record.clues[key].status = CLUE_STATUS_ORDER[nextIndex];
+      record.updatedAt = Date.now();
+    });
+    await renderToday();
+  });
 });
 
 $('#clue-summary').addEventListener('change', (event) => {
@@ -909,37 +1122,29 @@ $('#clue-summary').addEventListener('change', (event) => {
   if (id !== 'length-filter' && id !== 'explain-toggle') return;
   const enabled = event.target.checked;
   const key = id === 'length-filter' ? 'lengthFilterEnabled' : 'clueExplanationsEnabled';
-  void updateStore((data) => {
-    data.settings[key] = enabled;
-  }).then(() => renderToday());
+  void enqueue(async () => {
+    await updateStore((data) => {
+      data.settings[key] = enabled;
+    });
+    await renderToday();
+  });
 });
 
 $('#rung-tabs').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-rung-index]');
   if (!(button instanceof HTMLButtonElement)) return;
-  selectedRungIndex = Number(button.dataset.rungIndex);
-  rungSelectionPinned = true;
-  void renderToday();
+  void enqueue(async () => {
+    selectedRungIndex = Number(button.dataset.rungIndex);
+    rungSelectionPinned = true;
+    await renderToday();
+  });
 });
 
 $('#rung-current').addEventListener('input', (event) => {
   const field = event.target;
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
-  if (field.dataset.rung === undefined || !currentState) return;
-  clearTimeout(noteSaveTimer);
-  const rungIndex = Number(field.dataset.rung);
-  const name = field.dataset.field;
-  const value = field.value;
-  noteSaveTimer = setTimeout(() => {
-    void updateStore((data) => {
-      const record = data.puzzles[currentState.key];
-      if (!record) return;
-      record.rungs ??= [];
-      record.rungs[rungIndex] ??= {};
-      record.rungs[rungIndex][name] = value;
-      record.updatedAt = Date.now();
-    });
-  }, 200);
+  if (field.dataset.rung === undefined || field.dataset.field === undefined || !currentState) return;
+  scheduleRungEdit(currentState.key, Number(field.dataset.rung), field.dataset.field, field.value);
 });
 
 $('#archive-search').addEventListener('input', () => {
@@ -951,24 +1156,28 @@ $('#reminder-enabled').addEventListener('change', () => {
   sendReminderSettings();
 });
 $('#reminder-time').addEventListener('change', sendReminderSettings);
-$('#streak-alerts').addEventListener('change', async (event) => {
+$('#streak-alerts').addEventListener('change', (event) => {
   const enabled = event.target.checked;
-  await updateStore((data) => {
-    data.settings.streakAlertsEnabled = enabled;
-    if (enabled && !data.settings.reminderEnabled) data.settings.reminderEnabled = true;
+  void enqueue(async () => {
+    await updateStore((data) => {
+      data.settings.streakAlertsEnabled = enabled;
+      if (enabled && !data.settings.reminderEnabled) data.settings.reminderEnabled = true;
+    });
+    await loadSettings();
+    sendReminderSettings();
   });
-  await loadSettings();
-  sendReminderSettings();
 });
 $('#track-hints').addEventListener('change', (event) => {
-  void updateStore((data) => {
-    data.settings.trackHints = event.target.checked;
-  });
+  const checked = event.target.checked;
+  void enqueue(() => updateStore((data) => {
+    data.settings.trackHints = checked;
+  }));
 });
 $('#celebrations-enabled').addEventListener('change', (event) => {
-  void updateStore((data) => {
-    data.settings.celebrationsEnabled = event.target.checked;
-  });
+  const checked = event.target.checked;
+  void enqueue(() => updateStore((data) => {
+    data.settings.celebrationsEnabled = checked;
+  }));
 });
 
 $('#celebration-continue').addEventListener('click', dismissCelebration);
@@ -976,41 +1185,56 @@ document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') dismissCelebration();
 });
 
-$('#export-data').addEventListener('click', () => void exportData());
+$('#export-data').addEventListener('click', () => soft(exportData()));
 $('#import-data').addEventListener('click', () => $('#import-file').click());
 $('#import-file').addEventListener('change', (event) => {
-  void importData(event.target.files?.[0]);
+  const file = event.target.files?.[0];
   event.target.value = '';
+  if (file) void enqueue(() => importData(file));
 });
 $('#clear-data').addEventListener('click', () => {
   if (!window.confirm('Delete all notes, stats, and settings stored by Raddle Companion?')) return;
-  void chrome.storage.local.remove('raddleCompanion.v1').then(() => {
-    currentState = null;
-    lastRecord = null;
-    archiveThemes = null;
-    void chrome.runtime.sendMessage({ type: 'RADDLE_SET_REMINDER', enabled: false });
-    void loadSettings();
-    void renderToday();
-    void renderStats();
-  });
+  // Set synchronously so messages arriving during the async wipe are ignored.
+  clearing = true;
+  void (async () => {
+    try {
+      uiGeneration += 1;
+      clearTimeout(noteSaveTimer);
+      noteSaveTimer = null;
+      pendingRungEdits.clear();
+      await stateQueue.catch(() => {});
+      await clearStore();
+      currentState = null;
+      lastRecord = null;
+      archiveThemes = null;
+      soft(chrome.runtime.sendMessage({ type: 'RADDLE_SET_REMINDER', enabled: false }));
+      await Promise.all([
+        soft(loadSettings()),
+        soft(renderToday()),
+        soft(renderStats())
+      ]);
+    } finally {
+      clearing = false;
+    }
+  })();
 });
 
 chrome.runtime.onMessage.addListener((message) => {
   if (message?.type === 'RADDLE_STATE' && message.payload) handleState(message.payload);
 });
 
-chrome.tabs.onActivated.addListener(() => void refreshState());
+chrome.tabs.onActivated.addListener(() => soft(refreshState()));
 chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
-  if (changeInfo.url || changeInfo.status === 'complete') void refreshState();
+  if (changeInfo.url || changeInfo.status === 'complete') soft(refreshState());
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
   if (areaName !== 'local' || !changes['raddleCompanion.v1']) return;
-  if ($('#view-stats').classList.contains('active')) void renderStats();
+  if ($('#view-stats').classList.contains('active')) void enqueue(renderStats);
 });
 
 setInterval(updateTimer, 1000);
 
 applyColorScheme(systemColorScheme());
-void loadSettings();
-void refreshState();
+soft(loadSettings());
+soft(refreshState());

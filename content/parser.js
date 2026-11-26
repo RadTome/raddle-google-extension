@@ -40,6 +40,11 @@
       if (month) return dateKeyFromParts(named[3], month, named[2]);
     }
 
+    // `new Date('YYYY-MM-DD')` is UTC midnight and rolls into the previous day
+    // in negative-offset timezones; parse calendar dates as local parts.
+    const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+    if (iso) return dateKeyFromParts(iso[1], iso[2], iso[3]);
+
     const parsed = new Date(text);
     if (!Number.isNaN(parsed.getTime())) {
       return dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
@@ -51,6 +56,7 @@
     const candidates = [...doc.querySelectorAll('.font-mono')];
     for (const node of candidates) {
       const text = normalizeText(node.textContent);
+      if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return text;
       if (/\d{4}/.test(text) && /[A-Za-z]{3}/.test(text)) return text;
     }
     return '';
@@ -89,6 +95,10 @@
     return 'down';
   }
 
+  function letterCount(text) {
+    return (String(text ?? '').match(/[A-Za-z]/g) ?? []).length || null;
+  }
+
   function parseRungs(doc) {
     const nodes = [...doc.querySelectorAll('[id^="ladder-step-"]')];
     const lastIndex = nodes.length - 1;
@@ -101,10 +111,10 @@
         .map((span) => span.textContent ?? '')
         .find((text) => /\((\d+)\)/.test(text));
       const length = isAnchor
-        ? staticText.length || null
+        ? letterCount(staticText)
         : parseRungLength(input?.getAttribute('placeholder')) ??
           parseRungLength(lengthBadge) ??
-          (staticText.length || null);
+          letterCount(staticText);
       const active =
         node.getAttribute('data-active') === 'true' ||
         node.classList.contains('raddle-rung-current-answer');
@@ -129,7 +139,7 @@
     // The site keeps solved clues below a "Used clues" heading. They must not
     // be treated as pending clues, or they would be counted twice.
     const usedHeading = [...doc.querySelectorAll('h2, h3')].find((heading) =>
-      /used clues/i.test(normalizeText(heading.textContent))
+      /^(used|solved) clues?\b/i.test(normalizeText(heading.textContent))
     );
     const parents = new Set(
       spans

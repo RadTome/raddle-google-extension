@@ -67,6 +67,11 @@ export function parsePuzzleDate(url, headerText) {
     if (month) return dateKeyFromParts(named[3], month, named[2]);
   }
 
+  // `new Date('YYYY-MM-DD')` is UTC midnight and rolls into the previous day
+  // in negative-offset timezones; parse calendar dates as local parts.
+  const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (iso) return dateKeyFromParts(iso[1], iso[2], iso[3]);
+
   const parsed = new Date(text);
   if (!Number.isNaN(parsed.getTime())) {
     return dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
@@ -122,12 +127,19 @@ export function computeStreak(dates, now = new Date()) {
   return streak;
 }
 
+function isRecord(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
 export function computeStats(data, now = new Date()) {
-  const records = Object.values(data?.puzzles ?? {});
+  const records = Object.values(data?.puzzles ?? {}).filter(isRecord);
   const completed = records.filter((r) => r.completed || r.manuallyCompleted);
-  const dates = completed.map((r) => r.date).filter(Boolean);
+  const dates = completed.map((r) => r.date).filter((date) => typeof date === 'string' && date);
   const timed = completed.filter(
-    (r) => r.completedAt && r.startedAt && r.completedAt >= r.startedAt
+    (r) =>
+      Number.isFinite(r.completedAt) &&
+      Number.isFinite(r.startedAt) &&
+      r.completedAt >= r.startedAt
   );
   const totalMs = timed.reduce((sum, r) => sum + (r.completedAt - r.startedAt), 0);
 
@@ -139,8 +151,12 @@ export function computeStats(data, now = new Date()) {
     notes: records.reduce(
       (sum, r) =>
         sum +
-        Object.values(r.rungs ?? {}).filter((x) => x?.note?.trim()).length +
-        Object.values(r.clues ?? {}).filter((x) => x?.status && x.status !== 'none').length,
+        Object.values(isRecord(r.rungs) ? r.rungs : {}).filter(
+          (x) => typeof x?.note === 'string' && x.note.trim()
+        ).length +
+        Object.values(isRecord(r.clues) ? r.clues : {}).filter(
+          (x) => isRecord(x) && x.status && x.status !== 'none'
+        ).length,
       0
     )
   };
@@ -151,7 +167,7 @@ export function computeStats(data, now = new Date()) {
  * Only clues the extension detected as solved are pinned (with an answer).
  * A manually selected USED mark stays a normal, reversible status.
  */
-export function reconcileClues({ existing = {}, current = [], vanishedKeys = [], solvedAnswers = [], activeChanged = false, completed = false, now = Date.now() }) {
+export function reconcileClues({ existing = {}, current = [], vanishedKeys = [], solvedAnswers = [], activeChanged = false, completed = false, siteCompleted = false, now = Date.now() }) {
   const clues = {};
 
   current.forEach((clue, index) => {
@@ -207,8 +223,10 @@ export function reconcileClues({ existing = {}, current = [], vanishedKeys = [],
   }
 
   // On a finished puzzle the site rewrites pending clues with their answers.
-  // Pin any such clue that still has an answer, then drop the rewritten duplicates.
-  if (completed) {
+  // Only the site's own completion triggers this cleanup — a manual "Mark
+  // complete" is reversible and must not destroy pending clues or marks.
+  // `completed` remains accepted as a backwards-compatible alias.
+  if (siteCompleted || completed) {
     for (const [key, clue] of Object.entries(clues)) {
       if (clue.pinned === true) continue;
       const answerMatch = String(clue.text ?? '').match(/→\s*([A-Za-z0-9'’\- ]+?)\s*$/);
@@ -373,9 +391,9 @@ export function sortCluesForDisplay(entries) {
  */
 export function getStreakStatus(data, now = new Date()) {
   const today = todayKey(now);
-  const records = Object.values(data?.puzzles ?? {});
+  const records = Object.values(data?.puzzles ?? {}).filter(isRecord);
   const completed = records.filter((r) => r.completed || r.manuallyCompleted);
-  const dates = completed.map((r) => r.date).filter(Boolean);
+  const dates = completed.map((r) => r.date).filter((date) => typeof date === 'string' && date);
   return {
     today,
     streak: computeStreak(dates, now),
@@ -383,13 +401,17 @@ export function getStreakStatus(data, now = new Date()) {
   };
 }
 
+/** Accept only a real 24-hour HH:MM value (imported settings are untrusted). */
+export function isValidReminderTime(time) {
+  return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(time ?? ''));
+}
+
 /** Compute the next local occurrence time for a HH:MM reminder. */
 export function nextReminderTime(time, now = new Date()) {
-  const [hours, minutes] = String(time ?? '20:00')
-    .split(':')
-    .map((part) => Number(part));
-  const safeHours = Number.isFinite(hours) ? hours : 20;
-  const safeMinutes = Number.isFinite(minutes) ? minutes : 0;
+  const value = isValidReminderTime(time) ? time : DEFAULT_SETTINGS.reminderTime;
+  const [hours, minutes] = value.split(':').map(Number);
+  const safeHours = hours;
+  const safeMinutes = minutes;
 
   const when = new Date(
     now.getFullYear(),
@@ -407,14 +429,21 @@ export function nextReminderTime(time, now = new Date()) {
 }
 
 export function puzzleUrl(dateKey) {
-  return `${RADDLE_ORIGIN}/${String(dateKey).replaceAll('-', '/')}`;
+  const date = String(dateKey ?? '');
+  // Archive metadata is remote input; never build a link from arbitrary text.
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return RADDLE_ORIGIN;
+  return `${RADDLE_ORIGIN}/${date.replaceAll('-', '/')}`;
 }
 
-/** Pick an existing raddle.quest tab, preferring the requested window. */
+/** Pick an existing raddle.quest tab, preferring the active tab in the requested window. */
 export function pickRaddleTab(tabs, windowId) {
   const raddleTabs = (tabs ?? []).filter((tab) =>
     String(tab?.url ?? '').startsWith(`${RADDLE_ORIGIN}/`)
   );
   if (!raddleTabs.length) return null;
-  return raddleTabs.find((tab) => tab.windowId === windowId) ?? raddleTabs[0];
+  return (
+    raddleTabs.find((tab) => tab.windowId === windowId && tab.active) ??
+    raddleTabs.find((tab) => tab.windowId === windowId) ??
+    raddleTabs[0]
+  );
 }

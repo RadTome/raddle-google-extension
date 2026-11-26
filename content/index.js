@@ -37,6 +37,8 @@
   function publishNow() {
     const state = parseCurrent();
     if (!state) return;
+    // The observer sees every site animation/keystroke; skip no-op broadcasts.
+    if (lastState && JSON.stringify(state) === JSON.stringify(lastState)) return;
     lastState = state;
     broadcast(state);
   }
