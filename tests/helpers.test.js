@@ -128,6 +128,10 @@ test('explainClue decodes sound notation and common transformations', () => {
     'Add then anagram'
   );
   assert.equal(explainClue('Drop the S from JUST and anagram').label, 'Drop then anagram');
+  assert.equal(
+    explainClue('Shift each letter of GLADLY back one space in the alphabet to get a preposition').label,
+    'Alphabet shift'
+  );
   assert.equal(explainClue('A beam of LONELIEST'), null);
 });
 
@@ -163,6 +167,30 @@ test('analyzeClueLength rules out impossible transformations', () => {
   const repeatNamed = analyzeClueLength('Double the T in JUST', 'JUST', 4);
   assert.equal(repeatNamed.fits, false);
   assert.equal(repeatNamed.reason, '5 letters');
+
+  const shiftAlphabet = analyzeClueLength(
+    'Shift each letter of GLADLY back one space in the alphabet to get a preposition',
+    'GLADLY',
+    5
+  );
+  assert.equal(shiftAlphabet.fits, false);
+  assert.equal(shiftAlphabet.reason, '6 letters');
+
+  const shiftAlphabetFits = analyzeClueLength(
+    'Shift each letter of BCPVU back one space in the alphabet to get a preposition',
+    'BCPVU',
+    5
+  );
+  assert.equal(shiftAlphabetFits.fits, true);
+  assert.equal(shiftAlphabetFits.reason, '5 letters');
+
+  const moveFirstLetter = analyzeClueLength(
+    'Move the first letter of GLADLY to the end',
+    'GLADLY',
+    5
+  );
+  assert.equal(moveFirstLetter.fits, false);
+  assert.equal(moveFirstLetter.reason, '6 letters');
 
   const reversed = analyzeClueLength('Reverse JUST to have existed', 'JUST', 5);
   assert.equal(reversed.fits, false);

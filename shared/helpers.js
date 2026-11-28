@@ -357,6 +357,13 @@ export function explainClue(text) {
       example: 'e.g. STAR → RATS'
     };
   }
+  if (/\b(shift|move|advance)\b[^.]{0,50}\balphabet\b/.test(lower)) {
+    return {
+      label: 'Alphabet shift',
+      text: 'Shift each letter forward or back in the alphabet by the given number of steps. The word keeps the same length.',
+      example: 'e.g. HAL + 1 → IBM'
+    };
+  }
   if (/\brhyme/.test(lower)) {
     return {
       label: 'Rhyme',
@@ -434,6 +441,7 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
     if (
       /\banagram\b/.test(clueForMatch) ||
       /\b(rearrange|reorder)\b/.test(clueForMatch) ||
+      /\b(shift|move|advance)\b[^.]{0,40}\bletters?\b/.test(clueForMatch) ||
       /^\s*reverse\b(?!\s+of\b)|\breverse\s+(?:\^|(?:the\s+)?letters)\b|\band\s+reverse\s+it\b/.test(
         clueForMatch
       )
