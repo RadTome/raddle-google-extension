@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Raddle Companion</title>
+  <link rel="stylesheet" href="../sidepanel/styles.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="app-header">
+      <div class="brand">
+        <img src="../icons/icon48.png" alt="" />
+        <strong>Raddle Companion</strong>
+        <span id="connection" class="connection">Checking for a puzzle…</span>
+      </div>
+    </header>
+
+    <nav class="tabs" role="tablist" aria-label="Companion sections">
+      <button type="button" class="tab active" role="tab" aria-selected="true" data-tab="today">Today</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="archive">Archive</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="stats">Stats</button>
+      <button type="button" class="tab" role="tab" aria-selected="false" data-tab="settings">Settings</button>
+    </nav>
+
+    <main>
+      <section id="view-today" class="view active">
+        <div id="puzzle-card" class="card"></div>
+        <div id="today-empty" class="empty hidden"></div>
+
+        <div id="rung-card" class="card hidden">
+          <h3>Rung scratchpad</h3>
+          <p class="hint">
+            Your own candidate word and notes for one rung at a time. It follows the rung you’re solving until you click a different number.
+          </p>
+          <div id="rung-tabs" class="rung-tabs"></div>
+          <div id="rung-current"></div>
+        </div>
+
+        <div class="card">
+          <h3>Clue bank</h3>
+          <p class="hint">
+            Mark clues as you test them: click <strong>Mark</strong> to cycle <strong>Maybe → Crossed out → Used</strong>.
+            <strong>Filter by length</strong> flags clues as <strong>NOT THIS ONE</strong> when the wording can't produce the selected rung's length, and <strong>COULD BE IT</strong> when it can — no answers are used.
+            <strong>Explain clues</strong> adds a short plain-English note and example for phrasings like “/d/ sound” or “change one letter”.
+            Pending clues keep the site's order; solved ones move below in solve order, pinned as <strong>USED</strong> with their answer.
+          </p>
+          <div id="clue-summary" class="clue-summary"></div>
+          <div id="clue-list"></div>
+        </div>
+      </section>
+
+      <section id="view-archive" class="view">
+        <div class="card">
+          <h3>Archive explorer</h3>
+          <p class="hint">Metadata only: theme, date, and start → end words. No answers are fetched or shown.</p>
+          <input id="archive-search" class="search" type="search" placeholder="Search themes or start/end words" />
+          <div id="archive-list" class="archive-list"></div>
+        </div>
+      </section>
+
+      <section id="view-stats" class="view">
+        <div id="stats-grid" class="stats-grid"></div>
+        <div class="card">
+          <h3>Recent quests</h3>
+          <div id="recent-list"></div>
+        </div>
+      </section>
+
+      <section id="view-settings" class="view">
+        <div class="card">
+          <h3>Daily reminder</h3>
+          <label class="row">
+            <input id="reminder-enabled" type="checkbox" />
+            <span>Remind me to play</span>
+          </label>
+          <label class="row">
+            <span>Time</span>
+            <input id="reminder-time" type="time" value="20:00" />
+          </label>
+          <p class="hint">Opt-in. Uses Chrome notifications and a daily alarm, all local.</p>
+          <label class="row">
+            <input id="streak-alerts" type="checkbox" />
+            <span>Alert if my streak is about to break</span>
+          </label>
+          <p id="streak-hint" class="hint">
+            Uses your reminder time. A day counts only when its puzzle is completed (or marked complete).
+          </p>
+        </div>
+
+        <div class="card">
+          <h3>Hint tracking</h3>
+          <label class="row">
+            <input id="track-hints" type="checkbox" checked />
+            <span>Count hint-button presses for the “hint-free solves” stat</span>
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>Victory celebration</h3>
+          <label class="row">
+            <input id="celebrations-enabled" type="checkbox" checked />
+            <span>Show a full-panel celebration when a quest is solved</span>
+          </label>
+        </div>
+
+        <div class="card">
+          <h3>Your data</h3>
+          <p class="hint">Everything stays in this browser profile. Export to keep a backup.</p>
+          <div class="button-row">
+            <button id="export-data" type="button" class="primary">Export JSON</button>
+            <button id="import-data" type="button">Import JSON</button>
+            <input id="import-file" type="file" accept="application/json,.json" hidden />
+          </div>
+          <button id="clear-data" type="button" class="danger">Clear all companion data</button>
+        </div>
+
+        <div class="card about">
+          <h3>About</h3>
+          <p>
+            Raddle Companion observes the visible puzzle and organizes your own notes.
+            It never reads answer data, never auto-solves, and sends nothing anywhere.
+          </p>
+          <p class="hint">Unofficial companion — not affiliated with The Mystery League.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="celebration" class="celebration hidden" role="dialog" aria-modal="true" aria-label="Quest complete">
+    <div class="celebration-photo" aria-hidden="true">
+      <img src="../public/images/hero-stage.webp" alt="" loading="eager" fetchpriority="high" />
+      <img class="celebration-photo-accent" src="../public/images/fireworks.webp" alt="" loading="eager" />
+    </div>
+    <div class="celebration-rays"></div>
+    <div id="celebration-confetti" class="celebration-confetti"></div>
+    <div class="celebration-card">
+      <div class="celebration-icon">🏆</div>
+      <div class="celebration-kicker">QUEST COMPLETE</div>
+      <h2 id="celebration-title">Victory!</h2>
+      <p id="celebration-subtitle">Every rung conquered.</p>
+      <div id="celebration-stats" class="celebration-stats"></div>
+      <button id="celebration-continue" type="button" class="celebration-continue">Continue the quest →</button>
+    </div>
+  </div>
+
+  <script src="../store-assets/mock-chrome.js"></script>
+  <script type="module" src="../sidepanel/main.js"></script>
+</body>
+</html>

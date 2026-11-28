@@ -651,22 +651,58 @@ textarea { resize: vertical; min-height: 42px; }
 }
 .celebration.hidden { display: none !important; }
 
+/* Real photography sits behind every celebration element. Purely decorative:
+   the photo is a local packaged asset, so no remote or personal data is sent. */
+.celebration-photo {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+  background: #100c24;
+}
+.celebration-photo img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 35%;
+}
+.celebration-photo-accent {
+  opacity: 0.16;
+  object-position: 70% 40%;
+  mix-blend-mode: screen;
+  -webkit-mask-image: radial-gradient(ellipse at 78% 28%, #000 0%, transparent 62%);
+  mask-image: radial-gradient(ellipse at 78% 28%, #000 0%, transparent 62%);
+}
+/* Heavy dark-to-transparent wash: the stage light reads as depth, while the
+   white/gold type stays the hero. No parallax or ken-burns by design. */
+.celebration-photo::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(180deg, rgba(9, 7, 24, 0.94) 0%, rgba(10, 8, 26, 0.62) 42%, rgba(5, 22, 19, 0.92) 100%),
+    radial-gradient(ellipse at 50% 42%, transparent 18%, rgba(9, 7, 24, 0.62) 100%);
+}
+
 .celebration-rays {
   position: absolute;
+  z-index: 1;
   width: 180%;
   height: 180%;
   left: -40%;
   top: -40%;
   background: repeating-conic-gradient(
     from 0deg,
-    rgba(255, 255, 255, 0.07) 0deg 8deg,
+    rgba(255, 255, 255, 0.014) 0deg 8deg,
     transparent 8deg 16deg
   );
   animation: raysSpin 22s linear infinite;
   pointer-events: none;
 }
 
-.celebration-confetti { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.celebration-confetti { position: absolute; z-index: 1; inset: 0; overflow: hidden; pointer-events: none; }
 .confetti-piece {
   position: absolute;
   top: -10%;
@@ -686,7 +722,7 @@ textarea { resize: vertical; min-height: 42px; }
   padding: 28px 20px 22px;
   border-radius: 20px;
   border: 1px solid rgba(253, 230, 138, 0.65);
-  background: linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.05));
+  background: linear-gradient(180deg, rgba(22, 16, 42, 0.78), rgba(10, 8, 26, 0.72));
   box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);

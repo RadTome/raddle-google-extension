@@ -110,6 +110,11 @@ test('explainClue decodes sound notation and common transformations', () => {
     'Double & reverse'
   );
   assert.equal(explainClue('Anagram BLACK to get a first name').label, 'Anagram');
+  assert.equal(
+    explainClue('Add an I to JUST and anagram to get a number').label,
+    'Add then anagram'
+  );
+  assert.equal(explainClue('Drop the S from JUST and anagram').label, 'Drop then anagram');
   assert.equal(explainClue('A beam of LONELIEST'), null);
 });
 
@@ -117,6 +122,49 @@ test('analyzeClueLength rules out impossible transformations', () => {
   const change = analyzeClueLength('Change one letter in LONELIEST to pursue', 'LONELIEST', 4);
   assert.equal(change.fits, false);
   assert.equal(change.reason, '9 letters');
+
+  const addNamedAndAnagram = analyzeClueLength(
+    'Add an I to JUST and anagram to get a number',
+    'JUST',
+    4
+  );
+  assert.equal(addNamedAndAnagram.fits, false);
+  assert.equal(addNamedAndAnagram.reason, '5 letters');
+
+  const addQuoted = analyzeClueLength("Append 'S' to JUST to get plural", 'JUST', 4);
+  assert.equal(addQuoted.fits, false);
+  assert.equal(addQuoted.reason, '5 letters');
+
+  const dropNamed = analyzeClueLength('Drop the S from JUST and anagram', 'JUST', 4);
+  assert.equal(dropNamed.fits, false);
+  assert.equal(dropNamed.reason, '3 letters');
+
+  const repeatNamed = analyzeClueLength('Double the T in JUST', 'JUST', 4);
+  assert.equal(repeatNamed.fits, false);
+  assert.equal(repeatNamed.reason, '5 letters');
+
+  const reversed = analyzeClueLength('Reverse JUST to have existed', 'JUST', 5);
+  assert.equal(reversed.fits, false);
+  assert.equal(reversed.reason, '4 letters');
+
+  const antonymReverse = analyzeClueLength('The reverse of JUST', 'JUST', 5);
+  assert.equal(antonymReverse.fits, null);
+
+  const changeToWord = analyzeClueLength(
+    'Change the last letter in JUST to an insect to become nice',
+    'JUST',
+    4
+  );
+  assert.equal(changeToWord.fits, null);
+
+  const soundClue = analyzeClueLength('Append a /d/ sound to RAY to get a sudden attack', 'RAY', 4);
+  assert.equal(soundClue.fits, null);
+
+  const multiAdd = analyzeClueLength('Add an I and a T to JUST', 'JUST', 4);
+  assert.equal(multiAdd.fits, null);
+
+  const mixedOps = analyzeClueLength('Drop the J from JUST and add an R', 'JUST', 5);
+  assert.equal(mixedOps.fits, null);
 
   const insert = analyzeClueLength('Insert a letter into SCRABBLE to get a fish', 'SCRABBLE', 7);
   assert.equal(insert.fits, false);

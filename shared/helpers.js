@@ -247,6 +247,23 @@ export function reconcileClues({ existing = {}, current = [], vanishedKeys = [],
   return clues;
 }
 
+const SOUND_CLUE_RE = /\bsound\b|\/\s*[a-z]+\s*\//;
+
+const SINGLE_LETTER_ADD_RE =
+  /\b(add|insert|append|prepend|put)\b[^.]{0,30}\bletter\b|\b(add|insert|append|prepend|put)\s+(?:(?:an?|the)\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:to|in|into|inside|onto|at|on|before|after|behind|and\s+(?!an?\s|the\s|another\s|['"“‘]?[a-z]['"”’]?\s+(?:to|in|into|inside|onto|at|on|before|after|behind)\b))(?:\b|$)|[,.]|$)/;
+
+const SINGLE_LETTER_DROP_RE =
+  /\b(drop|remove|delete|lose)\b[^.]{0,30}\bletter\b|\b(drop|remove|delete|lose)\s+(?:(?:an?|the)\s+(?:(?:first|last|second|third|middle|final|extra|other)\s+)?)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:from|in|of|off|out|on|at|before|after|and\s+(?!an?\s|the\s|another\s|['"“‘]?[a-z]['"”’]?\s+(?:from|in|of|off|out)\b))(?:\b|$)|[,.]|$)/;
+
+const REPEAT_LETTER_RE =
+  /\b(double|triple)\b[^.]{0,30}\bletter\b|\b(double|triple)\s+(?:(?:a|the)\s+(?:(?:first|last|middle)\s+)?)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:in|of|on|at|and\b)|[,.]|$)/;
+
+const CHANGE_LETTER_RE =
+  /\b(change|alter|swap|switch|replace)\b[^.]{0,40}\bletters?\b|\b(change|swap|switch|replace)\s+(?:the\s+)?(?:['"“‘][a-z]['"”’]|[a-z])\s+(?:in|of)\s+[^.]{1,30}\s+(?:to|into|with|for)\s+(?:an?\s+)?(?:['"“‘][a-z]['"”’]|[a-z])(?=\s|[,.]|$)/;
+
+const REPLACED_BY_WORD_RE =
+  /\b(?:to|into|with|for)\s+(?:an?|the)\s+(?!letter\b|vowel\b|consonant\b|single\b|different\b|new\b|other\b|same\b)[a-z]{2,}\b/;
+
 /**
  * Plain-English explanation of common Raddle clue phrasings.
  * Examples use unrelated words so they never reveal a puzzle answer.
@@ -297,6 +314,13 @@ export function explainClue(text) {
       example: 'e.g. CAT double T → CATT'
     };
   }
+  if (/\b(add|insert|append|prepend|put)\b[^.]{0,60}\banagram\b/.test(lower) && !SOUND_CLUE_RE.test(lower)) {
+    return {
+      label: 'Add then anagram',
+      text: 'Add the new letter, then rearrange all the letters to make a different word.',
+      example: 'e.g. CAT add R → CATR → CART'
+    };
+  }
   if (/\binsert a letter\b/.test(lower)) {
     return {
       label: 'Insert a letter',
@@ -304,7 +328,7 @@ export function explainClue(text) {
       example: 'e.g. CAT → CART'
     };
   }
-  if (/\bdrop\b[^.]{0,40}\bletter\b[^.]{0,40}\banagram\b/.test(lower)) {
+  if (/\b(drop|remove|delete|lose)\b[^.]{0,60}\banagram\b/.test(lower) && !SOUND_CLUE_RE.test(lower)) {
     return {
       label: 'Drop then anagram',
       text: 'Remove a letter, then rearrange the letters that are left.',
@@ -343,25 +367,42 @@ export function explainClue(text) {
 export function analyzeClueLength(clueText, currentWord, targetLength) {
   const clue = normalizeText(clueText).toLowerCase();
   const source = normalizeText(currentWord);
-  if (!clue || !source || !Number.isFinite(targetLength)) {
+  if (!clue || !source || !Number.isFinite(targetLength) || SOUND_CLUE_RE.test(clue)) {
     return { fits: null, reason: null };
   }
 
   const sourceLength = [...source].filter((char) => !/\s/.test(char)).length;
+  const hasAdd = /\b(add|insert|append|prepend|put)\b/.test(clue);
+  const hasDrop = /\b(drop|remove|delete|lose)\b/.test(clue);
+  const hasRepeat = /\b(double|triple)\b/.test(clue);
+  const lengthChangingOps = Number(hasAdd) + Number(hasDrop) + Number(hasRepeat);
+
+  // Never guess when multiple length-changing operations appear together.
+  if (lengthChangingOps > 1) {
+    return { fits: null, reason: null };
+  }
+
   let delta = null;
 
-  if (/\b(change|alter|swap|switch|replace)\b[^.]{0,40}\bletters?\b/.test(clue)) {
+  if (lengthChangingOps === 0 && CHANGE_LETTER_RE.test(clue)) {
+    if (!/\bone\s+letter\b/.test(clue) && REPLACED_BY_WORD_RE.test(clue)) {
+      return { fits: null, reason: null };
+    }
     delta = 0;
-  } else if (/\b(add|insert|append|prepend|put)\b[^.]{0,30}\bletter\b/.test(clue)) {
+  } else if (SINGLE_LETTER_ADD_RE.test(clue)) {
     delta = 1;
-  } else if (/\b(double|triple)\b[^.]{0,30}\bletter\b/.test(clue)) {
+  } else if (REPEAT_LETTER_RE.test(clue)) {
     delta = /\btriple\b/.test(clue) ? 2 : 1;
-  } else if (/\b(drop|remove|delete|lose)\b[^.]{0,30}\bletter\b/.test(clue)) {
+  } else if (SINGLE_LETTER_DROP_RE.test(clue)) {
     delta = -1;
-  } else if (/\banagram\b/.test(clue) && !/\b(drop|remove|delete|add|insert)\b/.test(clue)) {
-    delta = 0;
-  } else if (/\b(rearrange|reorder)\b/.test(clue)) {
-    delta = 0;
+  } else if (lengthChangingOps === 0) {
+    if (
+      /\banagram\b/.test(clue) ||
+      /\b(rearrange|reorder)\b/.test(clue) ||
+      /^\s*reverse\b(?!\s+of\b)|\breverse\s+(?:the\s+)?letters\b|\band\s+reverse\s+it\b/.test(clue)
+    ) {
+      delta = 0;
+    }
   }
 
   if (delta === null) return { fits: null, reason: null };

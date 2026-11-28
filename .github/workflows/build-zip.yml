@@ -35,7 +35,7 @@ jobs:
           zip_path="dist/${zip_name}"
 
           mkdir -p dist
-          zip -r "$zip_path" manifest.json background content icons shared sidepanel
+          zip -r "$zip_path" manifest.json background content icons public shared sidepanel
           unzip -l "$zip_path"
 
           echo "zip_path=${zip_path}" >> "$GITHUB_OUTPUT"
