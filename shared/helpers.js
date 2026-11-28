@@ -106,6 +106,14 @@ export function todayKey(now = new Date()) {
   return dateKeyFromParts(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
 
+/** Label for the primary puzzle tab: "Today" for today's puzzle, "Play" for archive puzzles. */
+export function primaryTabLabel(state, now = new Date()) {
+  if (!state) return 'Today';
+  const date = state.date ?? parsePuzzleDate(state.url, '');
+  if (date && date !== todayKey(now)) return 'Play';
+  return 'Today';
+}
+
 /**
  * Consecutive-day streak ending today or yesterday.
  * `dates` is an iterable of YYYY-MM-DD keys for completed puzzles.
@@ -262,7 +270,7 @@ const CHANGE_LETTER_RE =
   /\b(change|alter|swap|switch|replace)\b[^.]{0,40}\bletters?\b|\b(change|swap|switch|replace)\s+(?:the\s+)?(?:['"“‘][a-z]['"”’]|[a-z])\s+(?:in|of)\s+[^.]{1,30}\s+(?:to|into|with|for)\s+(?:an?\s+)?(?:['"“‘][a-z]['"”’]|[a-z])(?=\s|[,.]|$)/;
 
 const REPLACED_BY_WORD_RE =
-  /\b(?:to|into|with|for)\s+(?:an?|the)\s+(?!letter\b|vowel\b|consonant\b|single\b|different\b|new\b|other\b|same\b)[a-z]{2,}\b/;
+  /\b(?:to|into|with|for)\s+(?:(?:an?|the)\s+(?!letter\b|vowel\b|consonant\b|single\b|different\b|new\b|other\b|same\b)[a-z]{2,}\b|['"“‘][a-z]{2,}['"”’])/;
 
 /**
  * Plain-English explanation of common Raddle clue phrasings.
@@ -342,6 +350,13 @@ export function explainClue(text) {
       example: 'e.g. LISTEN → SILENT'
     };
   }
+  if (/^\s*reverse\b(?!\s+of\b)|\breverse\s+(?:the\s+)?letters\b|\band\s+reverse\s+it\b/.test(lower)) {
+    return {
+      label: 'Reverse',
+      text: 'Read the letters backwards. The word keeps the same length.',
+      example: 'e.g. STAR → RATS'
+    };
+  }
   if (/\brhyme/.test(lower)) {
     return {
       label: 'Rhyme',
@@ -359,6 +374,10 @@ export function explainClue(text) {
   return null;
 }
 
+function escapeRegExp(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 /**
  * Conservative length check from clue wording only.
  * Returns fits: null when the wording is not a recognized transformation,
@@ -367,14 +386,24 @@ export function explainClue(text) {
 export function analyzeClueLength(clueText, currentWord, targetLength) {
   const clue = normalizeText(clueText).toLowerCase();
   const source = normalizeText(currentWord);
-  if (!clue || !source || !Number.isFinite(targetLength) || SOUND_CLUE_RE.test(clue)) {
+  if (!clue || !source || !Number.isFinite(targetLength)) {
     return { fits: null, reason: null };
   }
 
   const sourceLength = [...source].filter((char) => !/\s/.test(char)).length;
-  const hasAdd = /\b(add|insert|append|prepend|put)\b/.test(clue);
-  const hasDrop = /\b(drop|remove|delete|lose)\b/.test(clue);
-  const hasRepeat = /\b(double|triple)\b/.test(clue);
+  // Mask the current word so words like PUT, ADD, or DROP are not mistaken for clue verbs.
+  const clueForMatch =
+    sourceLength >= 2
+      ? clue.replace(new RegExp(`\\b${escapeRegExp(source.toLowerCase())}\\b`, 'g'), '^')
+      : clue;
+
+  if (SOUND_CLUE_RE.test(clueForMatch)) {
+    return { fits: null, reason: null };
+  }
+
+  const hasAdd = /\b(add|insert|append|prepend|put)\b/.test(clueForMatch);
+  const hasDrop = /\b(drop|remove|delete|lose)\b/.test(clueForMatch);
+  const hasRepeat = /\b(double|triple)\b/.test(clueForMatch);
   const lengthChangingOps = Number(hasAdd) + Number(hasDrop) + Number(hasRepeat);
 
   // Never guess when multiple length-changing operations appear together.
@@ -384,22 +413,30 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
 
   let delta = null;
 
-  if (lengthChangingOps === 0 && CHANGE_LETTER_RE.test(clue)) {
-    if (!/\bone\s+letter\b/.test(clue) && REPLACED_BY_WORD_RE.test(clue)) {
+  if (lengthChangingOps === 0 && CHANGE_LETTER_RE.test(clueForMatch)) {
+    if (!/\bone\s+letter\b/.test(clueForMatch) && REPLACED_BY_WORD_RE.test(clueForMatch)) {
+      if (/\bletter\b/.test(clueForMatch)) {
+        const minExpected = sourceLength + 1;
+        if (targetLength < minExpected) {
+          return { fits: false, reason: `at least ${minExpected} letters` };
+        }
+      }
       return { fits: null, reason: null };
     }
     delta = 0;
-  } else if (SINGLE_LETTER_ADD_RE.test(clue)) {
+  } else if (SINGLE_LETTER_ADD_RE.test(clueForMatch)) {
     delta = 1;
-  } else if (REPEAT_LETTER_RE.test(clue)) {
-    delta = /\btriple\b/.test(clue) ? 2 : 1;
-  } else if (SINGLE_LETTER_DROP_RE.test(clue)) {
+  } else if (REPEAT_LETTER_RE.test(clueForMatch)) {
+    delta = /\btriple\b/.test(clueForMatch) ? 2 : 1;
+  } else if (SINGLE_LETTER_DROP_RE.test(clueForMatch)) {
     delta = -1;
   } else if (lengthChangingOps === 0) {
     if (
-      /\banagram\b/.test(clue) ||
-      /\b(rearrange|reorder)\b/.test(clue) ||
-      /^\s*reverse\b(?!\s+of\b)|\breverse\s+(?:the\s+)?letters\b|\band\s+reverse\s+it\b/.test(clue)
+      /\banagram\b/.test(clueForMatch) ||
+      /\b(rearrange|reorder)\b/.test(clueForMatch) ||
+      /^\s*reverse\b(?!\s+of\b)|\breverse\s+(?:\^|(?:the\s+)?letters)\b|\band\s+reverse\s+it\b/.test(
+        clueForMatch
+      )
     ) {
       delta = 0;
     }

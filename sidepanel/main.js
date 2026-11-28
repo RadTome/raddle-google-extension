@@ -6,6 +6,7 @@ import {
   formatDuration,
   isValidReminderTime,
   pickRaddleTab,
+  primaryTabLabel,
   puzzleUrl,
   reconcileClues,
   sortCluesForDisplay,
@@ -160,6 +161,11 @@ async function ensureContentScript(tabId) {
   }
 }
 
+function updatePrimaryTabLabel(state) {
+  const tab = $('.tab[data-tab="today"]');
+  if (tab) tab.textContent = primaryTabLabel(state);
+}
+
 async function refreshState() {
   const tab = await getRaddleTab();
   if (!tab) {
@@ -167,6 +173,7 @@ async function refreshState() {
       currentState = null;
       lastRecord = null;
       applyColorScheme(systemColorScheme());
+      updatePrimaryTabLabel(null);
       $('#connection').textContent = 'Open raddle.quest to begin';
       await renderToday();
     });
@@ -191,6 +198,7 @@ async function refreshState() {
     currentState = null;
     lastRecord = null;
     applyColorScheme(systemColorScheme());
+    updatePrimaryTabLabel(null);
     $('#connection').textContent = 'Could not connect — reload raddle.quest';
     await renderToday();
   });
@@ -201,6 +209,7 @@ function handleState(state) {
   const previousState = currentState;
   currentState = state;
   applyColorScheme(state.colorScheme ?? systemColorScheme());
+  updatePrimaryTabLabel(state);
   if (selectedRungKey !== state.key) {
     selectedRungKey = state.key;
     selectedRungIndex = null;
@@ -209,7 +218,9 @@ function handleState(state) {
   }
   $('#connection').textContent = state.num
     ? `Tracking Raddle #${state.num}`
-    : 'Tracking today’s puzzle';
+    : primaryTabLabel(state) === 'Today'
+      ? 'Tracking today’s puzzle'
+      : 'Tracking archive puzzle';
 
   void enqueue(async () => {
     await mergeState(state, previousState);
@@ -1207,6 +1218,7 @@ $('#clear-data').addEventListener('click', () => {
       currentState = null;
       lastRecord = null;
       archiveThemes = null;
+      updatePrimaryTabLabel(null);
       soft(chrome.runtime.sendMessage({ type: 'RADDLE_SET_REMINDER', enabled: false }));
       await Promise.all([
         soft(loadSettings()),

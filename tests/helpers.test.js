@@ -13,6 +13,7 @@ import {
   parsePuzzleDate,
   parseRungLength,
   pickRaddleTab,
+  primaryTabLabel,
   puzzleUrl,
   reconcileClues,
   sortCluesForDisplay,
@@ -80,6 +81,18 @@ test('puzzleUrl builds a date permalink', () => {
   assert.equal(puzzleUrl('2026-11-22'), 'https://raddle.quest/2026/11/22');
 });
 
+test('primaryTabLabel shows Today for today and Play for archive puzzles', () => {
+  const now = new Date(2026, 10, 28, 15, 0);
+  assert.equal(primaryTabLabel(null, now), 'Today');
+  assert.equal(primaryTabLabel({ date: '2026-11-28' }, now), 'Today');
+  assert.equal(primaryTabLabel({ date: '2026-11-27' }, now), 'Play');
+  assert.equal(
+    primaryTabLabel({ date: null, url: 'https://raddle.quest/2026/11/27/' }, now),
+    'Play'
+  );
+  assert.equal(primaryTabLabel({ date: null, url: 'https://raddle.quest/' }, now), 'Today');
+});
+
 test('pickRaddleTab prefers a tab in the requested window', () => {
   const tabs = [
     { id: 1, windowId: 10, url: 'https://example.com/' },
@@ -131,6 +144,14 @@ test('analyzeClueLength rules out impossible transformations', () => {
   assert.equal(addNamedAndAnagram.fits, false);
   assert.equal(addNamedAndAnagram.reason, '5 letters');
 
+  const addNamedFits = analyzeClueLength(
+    'Add an I to STYX and anagram to get a number',
+    'STYX',
+    5
+  );
+  assert.equal(addNamedFits.fits, true);
+  assert.equal(addNamedFits.reason, '5 letters');
+
   const addQuoted = analyzeClueLength("Append 'S' to JUST to get plural", 'JUST', 4);
   assert.equal(addQuoted.fits, false);
   assert.equal(addQuoted.reason, '5 letters');
@@ -147,15 +168,52 @@ test('analyzeClueLength rules out impossible transformations', () => {
   assert.equal(reversed.fits, false);
   assert.equal(reversed.reason, '4 letters');
 
+  const reversedFit = analyzeClueLength('Reverse DEVIL to have existed', 'DEVIL', 5);
+  assert.equal(reversedFit.fits, true);
+  assert.equal(reversedFit.reason, '5 letters');
+
+  const reversedVerbWord = analyzeClueLength('Reverse PUT to have existed', 'PUT', 3);
+  assert.equal(reversedVerbWord.fits, true);
+  assert.equal(reversedVerbWord.reason, '3 letters');
+
   const antonymReverse = analyzeClueLength('The reverse of JUST', 'JUST', 5);
   assert.equal(antonymReverse.fits, null);
 
-  const changeToWord = analyzeClueLength(
-    'Change the last letter in JUST to an insect to become nice',
-    'JUST',
+  const changeToWordShort = analyzeClueLength(
+    'Change the last letter in RIVER to an insect to become nice',
+    'RIVER',
     4
   );
-  assert.equal(changeToWord.fits, null);
+  assert.equal(changeToWordShort.fits, false);
+  assert.equal(changeToWordShort.reason, 'at least 6 letters');
+
+  const changeToWordSame = analyzeClueLength(
+    'Change the last letter in RIVER to an insect to become nice',
+    'RIVER',
+    5
+  );
+  assert.equal(changeToWordSame.fits, false);
+
+  const changeToWordOneLonger = analyzeClueLength(
+    'Change the last letter in MAGIC to an insect to become nice',
+    'MAGIC',
+    6
+  );
+  assert.equal(changeToWordOneLonger.fits, null);
+
+  const changeToWordLonger = analyzeClueLength(
+    'Change the last letter in PLEASE to an insect to become nice',
+    'PLEASE',
+    8
+  );
+  assert.equal(changeToWordLonger.fits, null);
+
+  const changeTwoToWord = analyzeClueLength(
+    'Change the last two letters in RIVER to an insect',
+    'RIVER',
+    4
+  );
+  assert.equal(changeTwoToWord.fits, null);
 
   const soundClue = analyzeClueLength('Append a /d/ sound to RAY to get a sudden attack', 'RAY', 4);
   assert.equal(soundClue.fits, null);
