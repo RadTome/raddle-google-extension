@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Raddle Companion",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "A non-cheating side-panel companion for raddle.quest: progress, clue marking, notes, stats, reminders, and an archive browser.",
   "permissions": [
     "storage",
