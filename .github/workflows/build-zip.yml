@@ -27,23 +27,20 @@ jobs:
       - name: Run unit tests
         run: npm test
 
-      - name: Build extension zip
+      - name: Stage extension files
         id: build
         run: |
           version=$(node -p "require('./manifest.json').version")
-          zip_name="raddle-companion-${version}.zip"
-          zip_path="dist/${zip_name}"
+          artifact_name="raddle-companion-${version}"
 
-          mkdir -p dist
-          zip -r "$zip_path" manifest.json background content icons public shared sidepanel
-          unzip -l "$zip_path"
+          mkdir -p dist/unpacked
+          cp -r manifest.json background content icons public shared sidepanel dist/unpacked/
 
-          echo "zip_path=${zip_path}" >> "$GITHUB_OUTPUT"
-          echo "zip_name=${zip_name}" >> "$GITHUB_OUTPUT"
+          echo "artifact_name=${artifact_name}" >> "$GITHUB_OUTPUT"
 
       - name: Upload extension zip artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: ${{ steps.build.outputs.zip_name }}
-          path: ${{ steps.build.outputs.zip_path }}
+          name: ${{ steps.build.outputs.artifact_name }}
+          path: dist/unpacked
           if-no-files-found: error
