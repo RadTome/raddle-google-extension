@@ -181,9 +181,14 @@ export function reconcileClues({ existing = {}, current = [], vanishedKeys = [],
   current.forEach((clue, index) => {
     const prev = existing[clue.key];
     const pinned = prev?.pinned === true;
+    // A revealed hint masks the green word in every wrong clue. Keep the last
+    // known word so the length filter keeps working after a hint is used.
+    const currentWord = normalizeText(clue.currentWord) || normalizeText(prev?.currentWord) || '';
     clues[clue.key] = {
       text: clue.text,
-      currentWord: clue.currentWord,
+      currentWord,
+      masked: clue.masked === true,
+      faded: clue.faded === true,
       order: index,
       status: pinned ? 'used' : activeChanged ? 'none' : (prev?.status ?? 'none'),
       ...(pinned ? { pinned: true, answer: prev.answer, solvedAt: prev.solvedAt } : {})
@@ -256,6 +261,34 @@ export function reconcileClues({ existing = {}, current = [], vanishedKeys = [],
 }
 
 const SOUND_CLUE_RE = /\bsound\b|\/\s*[a-z]+\s*\//;
+
+const LETTER_COUNT_WORDS = {
+  two: 2,
+  three: 3,
+  four: 4,
+  five: 5,
+  six: 6,
+  seven: 7,
+  eight: 8,
+  nine: 9
+};
+
+function parseLetterCount(token) {
+  if (!token) return null;
+  const normalized = token.toLowerCase();
+  if (normalized in LETTER_COUNT_WORDS) return LETTER_COUNT_WORDS[normalized];
+  const num = Number(normalized);
+  return Number.isInteger(num) && num >= 2 ? num : null;
+}
+
+const MULTI_LETTER_ADD_RE =
+  /\b(?:add|insert|append|prepend|put)\s+(?:the\s+)?(two|three|four|five|six|seven|eight|nine|[2-9])\s+(?:(?:more|extra|new|other|additional)\s+)?letters\b/;
+
+const MULTI_LETTER_DROP_RE =
+  /\b(?:drop|remove|delete|lose)\s+(?:(?:the|its)\s+)?(?:(?:first|last|middle|final|initial|leading|trailing|outer|inner|extra|other|starting|ending)\s+)?(two|three|four|five|six|seven|eight|nine|[2-9])\s+(?:(?:first|last|middle|final|initial|leading|trailing|outer|inner|extra|other|starting|ending)\s+)?letters\b/;
+
+const PAIR_LETTER_DROP_RE =
+  /\b(?:drop|remove|delete|lose)\s+(?:(?:the|its)\s+)?first\s+and\s+last\s+letters?\b/;
 
 const SINGLE_LETTER_ADD_RE =
   /\b(add|insert|append|prepend|put)\b[^.]{0,30}\bletter\b|\b(add|insert|append|prepend|put)\s+(?:(?:an?|the)\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:to|in|into|inside|onto|at|on|before|after|behind|and\s+(?!an?\s|the\s|another\s|['"“‘]?[a-z]['"”’]?\s+(?:to|in|into|inside|onto|at|on|before|after|behind)\b))(?:\b|$)|[,.]|$)/;
@@ -419,6 +452,8 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
   }
 
   let delta = null;
+  let multiAddMatch = null;
+  let multiDropMatch = null;
 
   if (lengthChangingOps === 0 && CHANGE_LETTER_RE.test(clueForMatch)) {
     if (!/\bone\s+letter\b/.test(clueForMatch) && REPLACED_BY_WORD_RE.test(clueForMatch)) {
@@ -431,10 +466,17 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
       return { fits: null, reason: null };
     }
     delta = 0;
+  } else if ((multiAddMatch = clueForMatch.match(MULTI_LETTER_ADD_RE))) {
+    delta = parseLetterCount(multiAddMatch[1]);
   } else if (SINGLE_LETTER_ADD_RE.test(clueForMatch)) {
     delta = 1;
   } else if (REPEAT_LETTER_RE.test(clueForMatch)) {
     delta = /\btriple\b/.test(clueForMatch) ? 2 : 1;
+  } else if (PAIR_LETTER_DROP_RE.test(clueForMatch)) {
+    delta = -2;
+  } else if ((multiDropMatch = clueForMatch.match(MULTI_LETTER_DROP_RE))) {
+    const count = parseLetterCount(multiDropMatch[1]);
+    delta = count === null ? null : -count;
   } else if (SINGLE_LETTER_DROP_RE.test(clueForMatch)) {
     delta = -1;
   } else if (lengthChangingOps === 0) {
@@ -453,7 +495,26 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
   if (delta === null) return { fits: null, reason: null };
 
   const expected = sourceLength + delta;
-  return { fits: expected === targetLength, reason: `${expected} letters` };
+  if (expected < 1) {
+    return { fits: false, reason: 'fewer than 1 letter' };
+  }
+  return { fits: expected === targetLength, reason: `${expected} ${expected === 1 ? 'letter' : 'letters'}` };
+}
+
+/**
+ * When the site's hint has revealed the right clue, every wrong clue is faded
+ * and its green word is masked. The single clue left untouched is the one the
+ * hint points to; return its key so the panel can highlight it.
+ */
+export function findRevealedClueKey(clues) {
+  const pending = Object.entries(clues ?? {}).filter(
+    ([, clue]) => isRecord(clue) && clue.pinned !== true
+  );
+  if (!pending.length) return null;
+  const ruledOut = pending.filter(([, clue]) => clue.faded === true || clue.masked === true);
+  if (!ruledOut.length) return null;
+  const candidates = pending.filter(([, clue]) => clue.faded !== true && clue.masked !== true);
+  return candidates.length === 1 ? candidates[0][0] : null;
 }
 
 /** Pending clues in site order, solved clues below them in solve order. */
@@ -521,11 +582,22 @@ export function puzzleUrl(dateKey) {
   return `${RADDLE_ORIGIN}/${date.replaceAll('-', '/')}`;
 }
 
+/** Check whether a tab's committed or pending URL belongs to raddle.quest. */
+export function isRaddleTab(tab) {
+  for (const raw of [tab?.url, tab?.pendingUrl]) {
+    if (!raw) continue;
+    try {
+      if (new URL(String(raw)).origin === RADDLE_ORIGIN) return true;
+    } catch (_) {
+      // Ignore malformed URLs.
+    }
+  }
+  return false;
+}
+
 /** Pick an existing raddle.quest tab, preferring the active tab in the requested window. */
 export function pickRaddleTab(tabs, windowId) {
-  const raddleTabs = (tabs ?? []).filter((tab) =>
-    String(tab?.url ?? '').startsWith(`${RADDLE_ORIGIN}/`)
-  );
+  const raddleTabs = (tabs ?? []).filter(isRaddleTab);
   if (!raddleTabs.length) return null;
   return (
     raddleTabs.find((tab) => tab.windowId === windowId && tab.active) ??

@@ -445,6 +445,18 @@ textarea { resize: vertical; min-height: 42px; }
   background: linear-gradient(135deg, var(--brand-1), var(--brand-2));
   box-shadow: 0 2px 8px var(--brand-glow);
 }
+.clue-row.revealed {
+  margin: 0 -6px;
+  padding-left: 6px;
+  padding-right: 6px;
+  border-radius: 8px;
+  background: var(--green-soft);
+}
+.clue-flag.hint {
+  color: #fff;
+  background: linear-gradient(135deg, var(--quest-emerald), var(--green));
+  box-shadow: 0 2px 8px var(--brand-glow);
+}
 .filter-toggle {
   display: flex;
   align-items: center;

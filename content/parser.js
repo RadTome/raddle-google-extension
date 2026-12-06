@@ -154,17 +154,23 @@
     const clues = [];
 
     for (const parent of parents) {
-      const currentWord = normalizeText(parent.querySelector('.raddle-clue-question')?.textContent ?? '');
+      const questionSpan = parent.querySelector('.raddle-clue-question');
+      const currentWord = normalizeText(questionSpan?.textContent ?? '');
       const clone = parent.cloneNode(true);
       clone.querySelectorAll('.raddle-clue-question').forEach((span) => {
         span.textContent = '^';
       });
       const key = normalizeText(clone.textContent);
       if (!key) continue;
+      // A revealed hint blanks the green word in every wrong clue with a
+      // non-breaking space and fades its row. The one clue left unfaded is the
+      // one the hint says is correct.
       clues.push({
         key,
         text: normalizeText(parent.textContent),
-        currentWord
+        currentWord,
+        masked: Boolean(questionSpan) && !currentWord,
+        faded: parent.classList.contains('opacity-50')
       });
     }
     return clues;

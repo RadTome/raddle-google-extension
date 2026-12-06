@@ -21,30 +21,46 @@ async function configurePanel() {
   }
 }
 
-// One shared promise: action clicks and Chrome's panel menu can fire together.
-// A boolean set after the first await let both callers create a tab.
+// One shared promise: action clicks and Chrome's panel menu can fire together
+// or sequentially (sidePanel.onOpened fires after the panel document loads).
 let focusTask = null;
+const recentOpenedTabByWindow = new Map();
 
 /** Focus an existing raddle.quest tab, or create one, then open the side panel. */
 function focusOrCreateRaddleTab(windowId) {
   if (focusTask) return focusTask;
 
   const task = (async () => {
-    const tabs = await chrome.tabs.query({ url: `${RADDLE_ORIGIN}/*` });
-    // Only reuse a tab in this window: focusing a tab in another window would
-    // pull the user away from the window where they opened the panel.
-    const target = pickRaddleTab(
-      tabs.filter((tab) => tab.windowId === windowId),
-      windowId
-    );
+    // Query the window's tabs unconditionally rather than filtering by URL:
+    // a newly created tab still at url === "" (with pendingUrl set) is missed
+    // by chrome.tabs.query({ url }), causing sidePanel.onOpened to open a 2nd tab.
+    const query = windowId != null ? { windowId } : {};
+    const tabs = await chrome.tabs.query(query);
+    const windowTabs = windowId != null ? tabs.filter((tab) => tab.windowId === windowId) : tabs;
+    let target = pickRaddleTab(windowTabs, windowId);
+
+    if (!target && windowId != null) {
+      const recent = recentOpenedTabByWindow.get(windowId);
+      if (recent && Date.now() - recent.at < 5000) {
+        target = windowTabs.find((tab) => tab.id === recent.tabId) ?? null;
+      }
+    }
 
     if (target) {
-      await chrome.windows.update(target.windowId, { focused: true });
-      await chrome.tabs.update(target.id, { active: true });
+      if (target.windowId != null) {
+        await chrome.windows.update(target.windowId, { focused: true });
+      }
+      if (!target.active && target.id != null) {
+        await chrome.tabs.update(target.id, { active: true });
+      }
       return;
     }
 
-    await chrome.tabs.create({ url: RADDLE_ORIGIN, windowId });
+    const createProps = windowId != null ? { url: RADDLE_ORIGIN, windowId } : { url: RADDLE_ORIGIN };
+    const created = await chrome.tabs.create(createProps);
+    if (windowId != null && created?.id != null) {
+      recentOpenedTabByWindow.set(windowId, { tabId: created.id, at: Date.now() });
+    }
   })();
 
   focusTask = task;
@@ -180,5 +196,5 @@ chrome.alarms.onAlarm.addListener((alarm) => {
 
 chrome.notifications.onClicked.addListener((notificationId) => {
   if (notificationId !== 'raddle-daily-reminder') return;
-  absorb(chrome.tabs.create({ url: RADDLE_ORIGIN }), 'opening puzzle tab failed');
+  absorb(focusOrCreateRaddleTab(null), 'opening puzzle tab failed');
 });

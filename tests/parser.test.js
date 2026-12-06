@@ -121,15 +121,36 @@ test('parse ignores the "Used clues" section and builds stable caret keys', () =
     {
       key: 'Change one letter in ^ to get a sudden burst',
       text: 'Change one letter in COLD to get a sudden burst',
-      currentWord: 'COLD'
+      currentWord: 'COLD',
+      masked: false,
+      faded: false
     },
     {
       key: 'Add a letter to the front of ^ to make something sweet',
       text: 'Add a letter to the front of FLAME to make something sweet',
-      currentWord: 'FLAME'
+      currentWord: 'FLAME',
+      masked: false,
+      faded: false
     }
   ]);
   assert.equal(state.clues.some((clue) => /Double a letter/.test(clue.text)), false);
+});
+
+test('parse records faded and masked clues after a hint is revealed', () => {
+  const { doc } = buildFixture();
+  const rows = [...doc.querySelectorAll('.clue')];
+  rows[0].classList.add('opacity-50');
+  rows[0].querySelector('.raddle-clue-question').textContent = '\u00a0';
+  rows[1].querySelector('.raddle-clue-question').textContent = '\u00a0';
+
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.deepEqual(
+    state.clues.map((clue) => [clue.key, clue.currentWord, clue.masked, clue.faded]),
+    [
+      ['Change one letter in ^ to get a sudden burst', '', true, true],
+      ['Add a letter to the front of ^ to make something sweet', '', true, false]
+    ]
+  );
 });
 
 test('parse prefers a date permalink in the URL over the header text', () => {

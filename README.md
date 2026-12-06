@@ -15,7 +15,8 @@ A Chrome (Manifest V3) extension that helps you play [raddle.quest](https://radd
 - **Hint counter** — counts presses of the site's lightbulb "Show hint" button (optional, local only).
 - **Daily reminder** — opt-in Chrome notification at a time you choose, with a deep link to raddle.quest.
 - **Clue explainer** — adds a plain-English note and a harmless example for common phrasings like `/d/ sound`, `change one letter`, `anagram`, and `insert a letter`. Toggleable in the Clue bank header; examples never use puzzle answers.
-- **Length filter** — flags clues as `NOT THIS ONE` when the wording implies a different answer length than the selected rung, and `COULD BE IT` when the length matches (e.g. "change one letter" keeps the length, "add/insert a letter" adds one, "drop a letter" removes one). Uses only clue text and lengths — never answers. Toggleable in the Clue bank header.
+- **Length filter** — flags clues as `NOT THIS ONE` when the wording implies a different answer length than the selected rung, and `COULD BE IT` when the length matches (e.g. "change one letter" keeps the length, "add/insert a letter" adds one, "drop a letter" removes one). Uses only clue text and lengths — never answers. Toggleable in the Clue bank header. The site's first hint blanks the green word in every wrong clue; the panel keeps the last known word so these flags (and your marks) survive a hint.
+- **Hint highlight** — when the site's lightbulb hint reveals which clue is correct, the companion marks it `HINT: THIS ONE` and highlights its row. Mirrors the site's own fade, without disclosing any answer data.
 - **Streak saver** — when enabled, the reminder warns you if you have an active streak and today's puzzle isn't solved yet, or confirms the streak is secure once you've solved it. A day counts only when its puzzle is completed (or marked complete).
 - **Archive explorer** — searchable, metadata-only view of past puzzles using the site's public theme manifest (theme, date, start → end words). No answer data is fetched or shown.
 - **Export / import** — all data lives in `chrome.storage.local`; back it up or move it as JSON.
@@ -71,7 +72,7 @@ scripts/generate-icons.py
 
 ### Selector maintenance
 
-The parser depends on raddle.quest's current DOM hooks: `#game-area`, `#ladder-step-N`, `.raddle-rung-current-answer`, `.raddle-clue-question`, `input[placeholder*="("]`, and the `Show hint` button. If the site changes its markup, update `content/parser.js` and add a fixture-based test.
+The parser depends on raddle.quest's current DOM hooks: `#game-area`, `#ladder-step-N`, `.raddle-rung-current-answer`, `.raddle-clue-question`, `input[placeholder*="("]`, and the `Show hint` button. Hint detection also reads the `opacity-50` class on wrong clue rows and the blanked green word. If the site changes its markup, update `content/parser.js` and add a fixture-based test.
 
 ## Privacy
 

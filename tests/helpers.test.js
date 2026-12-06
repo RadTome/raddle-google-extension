@@ -7,6 +7,7 @@ import {
   computeStats,
   computeStreak,
   explainClue,
+  findRevealedClueKey,
   formatDuration,
   getStreakStatus,
   nextReminderTime,
@@ -93,13 +94,15 @@ test('primaryTabLabel shows Today for today and Play for archive puzzles', () =>
   assert.equal(primaryTabLabel({ date: null, url: 'https://raddle.quest/' }, now), 'Today');
 });
 
-test('pickRaddleTab prefers a tab in the requested window', () => {
+test('pickRaddleTab prefers a tab in the requested window and matches pendingUrl', () => {
   const tabs = [
     { id: 1, windowId: 10, url: 'https://example.com/' },
     { id: 2, windowId: 11, url: 'https://raddle.quest/2026/11/21' },
-    { id: 3, windowId: 10, url: 'https://raddle.quest/' }
+    { id: 3, windowId: 10, url: 'https://raddle.quest/' },
+    { id: 4, windowId: 12, url: '', pendingUrl: 'https://raddle.quest/' }
   ];
   assert.equal(pickRaddleTab(tabs, 10).id, 3);
+  assert.equal(pickRaddleTab(tabs, 12).id, 4);
   assert.equal(pickRaddleTab(tabs, 99).id, 2);
   assert.equal(pickRaddleTab([tabs[0]], 10), null);
 });
@@ -270,6 +273,75 @@ test('analyzeClueLength rules out impossible transformations', () => {
   assert.equal(unknown.fits, null);
 });
 
+test('analyzeClueLength handles counted multi-letter additions and drops', () => {
+  const dropMiddleTwo = analyzeClueLength(
+    'Drop the middle two letters of LANTERN to become sincere',
+    'LANTERN',
+    6
+  );
+  assert.equal(dropMiddleTwo.fits, false);
+  assert.equal(dropMiddleTwo.reason, '5 letters');
+
+  const dropMiddleTwoFits = analyzeClueLength(
+    'Drop the middle two letters of LANTERN to become sincere',
+    'LANTERN',
+    5
+  );
+  assert.equal(dropMiddleTwoFits.fits, true);
+  assert.equal(dropMiddleTwoFits.reason, '5 letters');
+
+  const removeTwoMiddle = analyzeClueLength(
+    'Remove the two middle letters from LANTERN',
+    'LANTERN',
+    6
+  );
+  assert.equal(removeTwoMiddle.fits, false);
+  assert.equal(removeTwoMiddle.reason, '5 letters');
+
+  const dropThreeDigits = analyzeClueLength(
+    'Drop the first 3 letters from LANTERN',
+    'LANTERN',
+    5
+  );
+  assert.equal(dropThreeDigits.fits, false);
+  assert.equal(dropThreeDigits.reason, '4 letters');
+
+  const dropFirstAndLastPlural = analyzeClueLength(
+    'Drop the first and last letters of LANTERN',
+    'LANTERN',
+    6
+  );
+  assert.equal(dropFirstAndLastPlural.fits, false);
+  assert.equal(dropFirstAndLastPlural.reason, '5 letters');
+
+  const dropFirstAndLastSingular = analyzeClueLength(
+    'Drop the first and last letter of LANTERN',
+    'LANTERN',
+    6
+  );
+  assert.equal(dropFirstAndLastSingular.fits, false);
+  assert.equal(dropFirstAndLastSingular.reason, '5 letters');
+
+  const addTwo = analyzeClueLength('Add two letters to FISH to get a bird', 'FISH', 5);
+  assert.equal(addTwo.fits, false);
+  assert.equal(addTwo.reason, '6 letters');
+
+  const addTwoFits = analyzeClueLength('Add two letters to FISH to get a bird', 'FISH', 6);
+  assert.equal(addTwoFits.fits, true);
+  assert.equal(addTwoFits.reason, '6 letters');
+
+  const uncountedPlural = analyzeClueLength(
+    'Drop the middle letters from LANTERN to get off-course',
+    'LANTERN',
+    6
+  );
+  assert.equal(uncountedPlural.fits, null);
+
+  const underflow = analyzeClueLength('Drop the last three letters of AT', 'AT', 4);
+  assert.equal(underflow.fits, false);
+  assert.equal(underflow.reason, 'fewer than 1 letter');
+});
+
 test('getStreakStatus reports an at-risk streak before today is solved', () => {
   const now = new Date(2026, 10, 22);
   const data = {
@@ -310,6 +382,43 @@ test('reconcileClues resets unsolved marks but keeps used clues on rung advance'
   assert.equal(reset['used-key'].status, 'used');
   assert.equal(reset['used-key'].answer, 'BLACK');
   assert.equal(reset['manual-used-key'].status, 'none');
+});
+
+test('reconcileClues keeps the last known word when a hint masks it', () => {
+  const existing = {
+    'right-key': { text: 'Change one letter in NO to get a fish', currentWord: 'NO', status: 'candidate' },
+    'wrong-key': { text: 'Add a letter to NO to get a hit', currentWord: 'NO', status: 'ruled' }
+  };
+  const current = [
+    { key: 'right-key', text: 'Change one letter in   to get a fish', currentWord: '', faded: false, masked: false },
+    { key: 'wrong-key', text: 'Add a letter to   to get a hit', currentWord: '', faded: true, masked: true }
+  ];
+
+  const result = reconcileClues({ existing, current });
+  assert.equal(result['right-key'].currentWord, 'NO');
+  assert.equal(result['right-key'].status, 'candidate');
+  assert.equal(result['wrong-key'].currentWord, 'NO');
+  assert.equal(result['wrong-key'].status, 'ruled');
+  assert.equal(
+    analyzeClueLength(result['wrong-key'].text, result['wrong-key'].currentWord, 6).fits,
+    false,
+    'the length filter still judges a masked clue'
+  );
+  assert.equal(findRevealedClueKey(result), 'right-key');
+});
+
+test('findRevealedClueKey needs a hint to have actually been revealed', () => {
+  const noHint = {
+    a: { currentWord: 'NO', faded: false, masked: false },
+    b: { currentWord: 'NO', faded: false, masked: false }
+  };
+  assert.equal(findRevealedClueKey(noHint), null);
+
+  const allMasked = {
+    a: { currentWord: 'NO', faded: true, masked: true },
+    b: { currentWord: 'NO', faded: true, masked: true }
+  };
+  assert.equal(findRevealedClueKey(allMasked), null);
 });
 
 test('reconcileClues pins a vanished clue as USED with the solved answer', () => {

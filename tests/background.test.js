@@ -122,6 +122,56 @@ test('concurrent tab creation requests create exactly one tab', async () => {
   );
 });
 
+test('sequential action click then sidePanel.onOpened creates one tab while navigation is pending', async () => {
+  harness.reset();
+  const liveTabs = [{ id: 1, windowId: 10, url: 'https://example.com/' }];
+  harness.setQuery(async () => liveTabs);
+
+  const originalCreate = globalThis.chrome.tabs.create;
+  globalThis.chrome.tabs.create = async (value) => {
+    const created = await originalCreate(value);
+    // Simulate Chrome right after tabs.create resolves: url is still "" and pendingUrl is set.
+    liveTabs.push({
+      id: created.id,
+      windowId: value.windowId,
+      active: true,
+      url: '',
+      pendingUrl: 'https://raddle.quest/'
+    });
+    return created;
+  };
+
+  try {
+    onClicked({ id: 1, windowId: 10 });
+    await flush();
+    // Side panel finishes loading moments later and Chrome fires sidePanel.onOpened.
+    harness.listeners.sidePanelOpened({ windowId: 10 });
+    await flush();
+
+    assert.equal(
+      harness.calls.create.length,
+      1,
+      'sidePanel.onOpened must reuse the pending tab instead of opening a second tab'
+    );
+  } finally {
+    globalThis.chrome.tabs.create = originalCreate;
+  }
+});
+
+test('reminder notification click focuses an existing raddle tab instead of opening a duplicate', async () => {
+  harness.reset();
+  harness.setQuery(async () => [
+    { id: 42, windowId: 10, active: false, url: 'https://raddle.quest/' }
+  ]);
+
+  harness.listeners.notificationClicked('raddle-daily-reminder');
+  await flush();
+
+  assert.equal(harness.calls.create.length, 0);
+  assert.deepEqual(harness.calls.updateWindow[0], [10, { focused: true }]);
+  assert.deepEqual(harness.calls.updateTab[0], [42, { active: true }]);
+});
+
 test('a failed notification still re-arms tomorrow’s reminder', async () => {
   harness.reset();
   harness.setStorage(async () => ({

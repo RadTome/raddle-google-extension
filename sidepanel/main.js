@@ -3,6 +3,7 @@ import {
   analyzeClueLength,
   computeStats,
   explainClue,
+  findRevealedClueKey,
   formatDuration,
   isValidReminderTime,
   pickRaddleTab,
@@ -128,7 +129,7 @@ function switchTab(name) {
 
 /* ---------- page connection ---------- */
 async function getRaddleTab() {
-  const tabs = await chrome.tabs.query({ url: `${RADDLE_ORIGIN}/*` });
+  const tabs = await chrome.tabs.query({});
   if (!tabs.length) return null;
   let windowId;
   try {
@@ -181,6 +182,7 @@ async function refreshState() {
   }
 
   $('#connection').textContent = 'Connecting to raddle.quest…';
+  if (!tab.url && tab.pendingUrl) return;
   let payload = await askTabForState(tab.id);
 
   // The tab may have been open before the extension was installed/reloaded.
@@ -270,9 +272,20 @@ async function mergeState(state, previousState) {
     if (Number.isInteger(activeIndex) && activeIndex >= 0) lastRealActiveIndex = activeIndex;
     const siteCompleted = Boolean(state.completed);
 
+    // A hint masks the green word in every wrong clue, so a fresh panel has no
+    // stored word to measure against. Recover it from the visible previous rung
+    // (downward puzzles) to keep the length filter working after a hint.
+    const sourceWord =
+      state.direction === 'up' ? null : (state.rungs?.[activeIndex - 1]?.displayText ?? null);
+    const currentClues = sourceWord
+      ? (state.clues ?? []).map((clue) =>
+          clue.currentWord?.trim() ? clue : { ...clue, currentWord: sourceWord }
+        )
+      : (state.clues ?? []);
+
     const clues = reconcileClues({
       existing: existing.clues ?? {},
-      current: state.clues ?? [],
+      current: currentClues,
       vanishedKeys,
       solvedAnswers,
       activeChanged,
@@ -456,6 +469,7 @@ function renderClues(record, settings = {}) {
     return;
   }
 
+  const revealedKey = findRevealedClueKey(record.clues ?? {});
   const selectedRung = getMiddleRungs().find((rung) => rung.index === selectedRungIndex);
   const targetLength = selectedRung?.length ?? null;
   const counts = { candidate: 0, ruled: 0, used: 0 };
@@ -465,6 +479,7 @@ function renderClues(record, settings = {}) {
   for (const [key, clue] of entries) {
     if (!clue || typeof clue !== 'object' || Array.isArray(clue)) continue;
     const status = clue.status ?? 'none';
+    const revealed = key === revealedKey;
     if (status in counts) counts[status] += 1;
 
     let verdict = null;
@@ -498,7 +513,14 @@ function renderClues(record, settings = {}) {
         { class: `clue-text status-${status}${verdict?.fits === false ? ' impossible' : ''}` },
         clue.text,
         clue.answer ? h('strong', {}, ` → ${clue.answer}`) : null,
-        flag
+        flag,
+        revealed
+          ? h('span', {
+              class: 'clue-flag hint',
+              title: 'The hint revealed this as the correct clue',
+              text: 'HINT: THIS ONE'
+            })
+          : null
       )
     );
     if (help) {
@@ -508,7 +530,12 @@ function renderClues(record, settings = {}) {
     }
 
     container.append(
-      h('div', { class: 'clue-row' }, clueMain, clueStatus(status, key, clue.pinned === true))
+      h(
+        'div',
+        { class: `clue-row${revealed ? ' revealed' : ''}` },
+        clueMain,
+        clueStatus(status, key, clue.pinned === true)
+      )
     );
   }
 
@@ -521,7 +548,8 @@ function renderClues(record, settings = {}) {
     h('span', {}, [
       `${counts.candidate} maybe · ${counts.ruled} crossed out · ${counts.used} used`,
       possibleByLength ? ` · ${possibleByLength} could fit` : '',
-      ruledOutByLength ? ` · ${ruledOutByLength} ruled out by length` : ''
+      ruledOutByLength ? ` · ${ruledOutByLength} ruled out by length` : '',
+      revealedKey ? ' · 1 clue revealed by hint' : ''
     ].join('')),
     h('label', { class: 'filter-toggle' }, filterInput, h('span', { text: 'Filter by length' })),
     h('label', { class: 'filter-toggle' }, explainInput, h('span', { text: 'Explain clues' })),
