@@ -1,15 +1,24 @@
-import { DEFAULT_SETTINGS, STORAGE_KEY, defaultData } from './helpers.js';
+import {
+  DEFAULT_SETTINGS,
+  STORAGE_KEY,
+  UNSAFE_KEYS,
+  defaultData,
+  isRecord
+} from './helpers.js';
 
 // Writers in this JS realm share a chain so their read-modify-write cycles
-// cannot interleave. The panel and service worker are separate realms; a
-// cross-realm race is still theoretically possible (chrome.storage has no CAS).
+// cannot interleave. The panel and service worker are separate realms, so the
+// chain alone is not enough: the Web Locks API (available in extension pages
+// and workers) serializes the whole read-modify-write across realms. Where
+// Web Locks is unavailable (e.g. Node tests) the chain still applies.
 let writeQueue = Promise.resolve();
 
-function isRecord(value) {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
+const STORE_LOCK = 'raddle-companion-store';
 
-const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+function withStoreLock(task) {
+  const locks = globalThis.navigator?.locks;
+  return typeof locks?.request === 'function' ? locks.request(STORE_LOCK, task) : task();
+}
 
 function normalizeStored(stored) {
   const base = defaultData();
@@ -51,19 +60,23 @@ export async function setStore(data) {
  * timer, panel merge + background hint click) cannot clobber each other.
  */
 export function updateStore(mutator) {
-  const task = writeQueue.then(async () => {
-    const data = await getStore();
-    const result = await mutator(data);
-    await setStore(data);
-    return result;
-  });
+  const task = writeQueue.then(() =>
+    withStoreLock(async () => {
+      const data = await getStore();
+      const result = await mutator(data);
+      await setStore(data);
+      return result;
+    })
+  );
   writeQueue = task.catch(() => {});
   return task;
 }
 
 /** Clear all companion data after everything already queued has been written. */
 export function clearStore() {
-  const task = writeQueue.then(() => chrome.storage.local.remove(STORAGE_KEY));
+  const task = writeQueue.then(() =>
+    withStoreLock(() => chrome.storage.local.remove(STORAGE_KEY))
+  );
   // The remove itself joins the queue, so writes scheduled afterwards land
   // after it rather than resurrecting the cleared data.
   writeQueue = task.catch(() => {});

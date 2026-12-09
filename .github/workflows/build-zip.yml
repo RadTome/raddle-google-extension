@@ -11,9 +11,14 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -24,8 +29,10 @@ jobs:
         with:
           node-version: "26"
 
-      - name: Run unit tests
-        run: npm test
+      - name: Run checks and unit tests
+        run: |
+          npm run check
+          npm test
 
       - name: Stage extension files
         id: build
@@ -33,6 +40,7 @@ jobs:
           version=$(node -p "require('./manifest.json').version")
           artifact_name="raddle-companion-${version}"
 
+          rm -rf dist/unpacked
           mkdir -p dist/unpacked
           cp -r manifest.json background content icons public shared sidepanel dist/unpacked/
 

@@ -91,8 +91,37 @@ function matchesSimple(element, simple) {
   return true;
 }
 
+function splitSelector(group) {
+  const parts = [];
+  let current = '';
+  let depth = 0;
+  let quote = null;
+  for (const char of group) {
+    if (quote) {
+      current += char;
+      if (char === quote) quote = null;
+      continue;
+    }
+    if (char === '"' || char === "'") {
+      quote = char;
+      current += char;
+      continue;
+    }
+    if (char === '[') depth += 1;
+    if (char === ']') depth = Math.max(0, depth - 1);
+    if (/\s/.test(char) && depth === 0) {
+      if (current) parts.push(current);
+      current = '';
+      continue;
+    }
+    current += char;
+  }
+  if (current) parts.push(current);
+  return parts;
+}
+
 function matchesGroup(element, group) {
-  const parts = group.split(/\s+/).filter(Boolean);
+  const parts = splitSelector(group);
   if (!parts.length || !matchesSimple(element, parts[parts.length - 1])) return false;
   let ancestor = element.parentElement;
   for (let index = parts.length - 2; index >= 0; index -= 1) {
@@ -103,8 +132,39 @@ function matchesGroup(element, group) {
   return true;
 }
 
-export class Element {
+// Minimal event plumbing for content-script tests.
+class ListenerTarget {
+  constructor() {
+    this._listeners = [];
+  }
+
+  addEventListener(type, fn, options = {}) {
+    const settings = typeof options === 'object' && options !== null ? options : {};
+    if (settings.signal?.aborted) return;
+    const entry = { type, fn, options: settings };
+    this._listeners.push(entry);
+    if (settings.signal) {
+      settings.signal.addEventListener('abort', () => this.removeEventListener(type, fn));
+    }
+  }
+
+  removeEventListener(type, fn) {
+    this._listeners = this._listeners.filter((entry) => !(entry.type === type && entry.fn === fn));
+  }
+
+  dispatchEvent(event) {
+    for (const entry of [...this._listeners]) {
+      if (entry.type !== event?.type) continue;
+      if (entry.options?.signal?.aborted) continue;
+      entry.fn(event);
+    }
+    return true;
+  }
+}
+
+export class Element extends ListenerTarget {
   constructor(tagName, attributes = {}, ownerDocument = null) {
+    super();
     this.nodeType = 1;
     this.tagName = String(tagName).toUpperCase();
     this.attributes = { ...attributes };
@@ -131,6 +191,26 @@ export class Element {
 
   get classList() {
     return this._classList;
+  }
+
+  get dataset() {
+    const result = {};
+    for (const [name, value] of Object.entries(this.attributes)) {
+      if (!name.startsWith('data-')) continue;
+      const key = name.slice(5).replace(/-([a-z])/g, (_match, letter) => letter.toUpperCase());
+      result[key] = value;
+    }
+    return result;
+  }
+
+  closest(selector) {
+    const groups = selector.split(',').map((part) => part.trim()).filter(Boolean);
+    let node = this;
+    while (node && node.nodeType === 1) {
+      if (groups.some((group) => matchesGroup(node, group))) return node;
+      node = node.parentElement;
+    }
+    return null;
   }
 
   getAttribute(name) {
@@ -224,11 +304,13 @@ export class Element {
   }
 }
 
-export class Document {
+export class Document extends ListenerTarget {
   constructor() {
+    super();
     this.documentElement = new Element('html', {}, this);
     this.body = new Element('body', {}, this);
     this.documentElement.appendChild(this.body);
+    this.activeElement = this.body;
   }
 
   createElement(tagName, attributes = {}) {

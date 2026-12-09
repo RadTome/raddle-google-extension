@@ -25,9 +25,23 @@
     ].join('-');
   }
 
+  function isValidDateKey(dateKey) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey ?? ''));
+    if (!match) return false;
+    const [year, month, day] = match.slice(1).map(Number);
+    if (month < 1 || month > 12 || day < 1) return false;
+    const date = new Date(year, month - 1, day);
+    return (
+      date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+    );
+  }
+
   function parsePuzzleDate(url, headerText) {
     const urlMatch = String(url ?? '').match(/\/(\d{4})\/(\d{2})\/(\d{2})/);
-    if (urlMatch) return dateKeyFromParts(urlMatch[1], urlMatch[2], urlMatch[3]);
+    if (urlMatch) {
+      const fromUrl = dateKeyFromParts(urlMatch[1], urlMatch[2], urlMatch[3]);
+      if (isValidDateKey(fromUrl)) return fromUrl;
+    }
 
     const text = normalizeText(headerText);
     const named = text.match(/([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})/);
@@ -37,17 +51,24 @@
         july: 7, august: 8, september: 9, october: 10, november: 11, december: 12
       };
       const month = months[named[1].toLowerCase()];
-      if (month) return dateKeyFromParts(named[3], month, named[2]);
+      if (month) {
+        const fromHeader = dateKeyFromParts(named[3], month, named[2]);
+        if (isValidDateKey(fromHeader)) return fromHeader;
+      }
     }
 
     // `new Date('YYYY-MM-DD')` is UTC midnight and rolls into the previous day
     // in negative-offset timezones; parse calendar dates as local parts.
     const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-    if (iso) return dateKeyFromParts(iso[1], iso[2], iso[3]);
+    if (iso) {
+      const fromIso = dateKeyFromParts(iso[1], iso[2], iso[3]);
+      if (isValidDateKey(fromIso)) return fromIso;
+    }
 
     const parsed = new Date(text);
     if (!Number.isNaN(parsed.getTime())) {
-      return dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+      const key = dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+      return isValidDateKey(key) ? key : null;
     }
     return null;
   }
@@ -96,7 +117,7 @@
   }
 
   function letterCount(text) {
-    return (String(text ?? '').match(/[A-Za-z]/g) ?? []).length || null;
+    return (String(text ?? '').match(/\p{L}/gu) ?? []).length || null;
   }
 
   function parseRungs(doc) {
@@ -177,11 +198,27 @@
   }
 
   function detectCompletion(doc, rungs, activeIndex) {
+    if (rungs.length >= 2 && activeIndex === -1 && rungs.every((rung) => Boolean(rung.displayText))) {
+      return true;
+    }
+    // Only trust a banner phrase once no rung is active: #game-area also holds
+    // clue text, About prose and hidden dialogs, so a bare keyword match could
+    // permanently mark a running puzzle complete.
+    if (activeIndex !== -1) return false;
     const area = doc.querySelector('#game-area') ?? doc.querySelector('main');
     const text = normalizeText(area?.textContent ?? '');
-    if (/congratulations|you solved|you finished|you completed|all rungs/i.test(text)) return true;
-    if (rungs.length < 2 || activeIndex !== -1) return false;
-    return rungs.every((rung) => Boolean(rung.displayText));
+    return /\bcongratulations\b[^.]{0,40}\b(solved|finished|completed)\b|\byou solved (it|the puzzle)\b|\bpuzzle (?:is )?complete\b/i.test(
+      text
+    );
+  }
+
+  function pageKey(url) {
+    try {
+      const path = new URL(String(url ?? '')).pathname.replace(/\/+$/, '');
+      return `page:${path || '/'}`;
+    } catch (_) {
+      return 'page:unknown';
+    }
   }
 
   function parse(doc, url) {
@@ -197,7 +234,7 @@
     const completed = detectCompletion(doc, rungs, activeIndex);
 
     return {
-      key: num != null ? String(num) : date ?? 'current',
+      key: num != null ? String(num) : date ?? pageKey(url),
       num,
       date,
       fromWord,

@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { addDays, todayKey } from '../shared/helpers.js';
 
 // Lightweight service-worker simulation. The worker registers its listeners at
 // import time, so install a single mocked chrome API first and then drive the
@@ -11,13 +12,25 @@ function installChrome() {
     updateWindow: [],
     openPanel: [],
     setPanelBehavior: [],
-    alarms: []
+    alarms: [],
+    alarmClear: [],
+    notifications: []
   };
   const listeners = {};
   const channel = (name) => ({ addListener(fn) { listeners[name] = fn; } });
   let queryImpl = async () => [];
-  let storageImpl = async () => ({});
-  let notifyImpl = async () => {};
+  const storageRecord = {};
+  const defaultStorageGet = async (keys) => {
+    if (typeof keys === 'string') {
+      return Object.prototype.hasOwnProperty.call(storageRecord, keys)
+        ? { [keys]: storageRecord[keys] }
+        : {};
+    }
+    return { ...storageRecord };
+  };
+  let storageImpl = defaultStorageGet;
+  const defaultNotify = async (...args) => { calls.notifications.push(args); };
+  let notifyImpl = defaultNotify;
 
   globalThis.chrome = {
     sidePanel: {
@@ -35,6 +48,7 @@ function installChrome() {
       update: async (...args) => { calls.updateWindow.push(args); return {}; }
     },
     runtime: {
+      id: 'test-extension',
       onInstalled: channel('installed'),
       onStartup: channel('startup'),
       onMessage: channel('message'),
@@ -42,7 +56,7 @@ function installChrome() {
       sendMessage: async () => ({})
     },
     alarms: {
-      clear: async () => {},
+      clear: async (...args) => { calls.alarmClear.push(args); },
       create: async (...args) => { calls.alarms.push(args); },
       onAlarm: channel('alarm')
     },
@@ -53,8 +67,10 @@ function installChrome() {
     storage: {
       local: {
         get: async (...args) => storageImpl(...args),
-        set: async () => {},
-        remove: async () => {}
+        set: async (values) => { Object.assign(storageRecord, values); },
+        remove: async (keys) => {
+          for (const key of Array.isArray(keys) ? keys : [keys]) delete storageRecord[key];
+        }
       }
     }
   };
@@ -62,15 +78,16 @@ function installChrome() {
   return {
     calls,
     listeners,
+    storageRecord,
+    seedStorage(values) { Object.assign(storageRecord, values); },
     setQuery(fn) { queryImpl = fn; },
     setStorage(fn) { storageImpl = fn; },
     setNotify(fn) { notifyImpl = fn; },
     reset() {
-      for (const key of ['create', 'updateTab', 'updateWindow', 'openPanel', 'setPanelBehavior', 'query', 'alarms']) {
-        calls[key] = [];
-      }
-      storageImpl = async () => ({});
-      notifyImpl = async () => {};
+      for (const key of Object.keys(calls)) calls[key] = [];
+      for (const key of Object.keys(storageRecord)) delete storageRecord[key];
+      storageImpl = defaultStorageGet;
+      notifyImpl = defaultNotify;
     }
   };
 }
@@ -195,4 +212,123 @@ test('a failed notification still re-arms tomorrow’s reminder', async () => {
   assert.equal(harness.calls.alarms.length, 1, 'the one-shot alarm must be re-armed');
   assert.equal(typeof harness.calls.alarms[0][1].when, 'number');
   assert.equal(warnings.length, 1, 'the failed notification must still be logged');
+});
+
+test('RADDLE_SET_REMINDER persists settings and arms the alarm', async () => {
+  harness.reset();
+  harness.listeners.message(
+    { type: 'RADDLE_SET_REMINDER', enabled: true, time: '07:30' },
+    { id: 'test-extension' }
+  );
+  await flush();
+
+  const stored = harness.storageRecord['raddleCompanion.v1'];
+  assert.equal(stored.settings.reminderEnabled, true);
+  assert.equal(stored.settings.reminderTime, '07:30');
+  assert.equal(harness.calls.alarms.length, 1);
+  assert.equal(harness.calls.alarms[0][0], 'raddle-daily-reminder');
+  assert.equal(typeof harness.calls.alarms[0][1].when, 'number');
+});
+
+test('RADDLE_SET_REMINDER keeps the previous time when the new one is invalid', async () => {
+  harness.reset();
+  harness.seedStorage({
+    'raddleCompanion.v1': { settings: { reminderEnabled: false, reminderTime: '07:30' }, puzzles: {} }
+  });
+  harness.listeners.message(
+    { type: 'RADDLE_SET_REMINDER', enabled: true, time: '25:00' },
+    { id: 'test-extension' }
+  );
+  await flush();
+  assert.equal(harness.storageRecord['raddleCompanion.v1'].settings.reminderTime, '07:30');
+});
+
+test('RADDLE_SET_REMINDER ignores a non-boolean enabled flag', async () => {
+  harness.reset();
+  harness.listeners.message(
+    { type: 'RADDLE_SET_REMINDER', enabled: 'false', time: '07:30' },
+    { id: 'test-extension' }
+  );
+  await flush();
+  assert.equal(harness.calls.alarms.length, 0);
+  assert.equal(harness.storageRecord['raddleCompanion.v1'], undefined);
+});
+
+test('disabling the reminder clears the alarm', async () => {
+  harness.reset();
+  harness.seedStorage({
+    'raddleCompanion.v1': { settings: { reminderEnabled: true, reminderTime: '07:30' }, puzzles: {} }
+  });
+  harness.listeners.message({ type: 'RADDLE_SET_REMINDER', enabled: false }, { id: 'test-extension' });
+  await flush();
+  assert.deepEqual(harness.calls.alarmClear, [['raddle-daily-reminder']]);
+  assert.equal(harness.calls.alarms.length, 0);
+});
+
+test('RADDLE_HINT_CLICK increments the puzzle hint counter', async () => {
+  harness.reset();
+  for (let index = 0; index < 2; index += 1) {
+    harness.listeners.message({ type: 'RADDLE_HINT_CLICK', key: '42' }, { id: 'test-extension' });
+    await flush();
+  }
+  assert.equal(harness.storageRecord['raddleCompanion.v1'].puzzles['42'].hintClicks, 2);
+});
+
+test('RADDLE_HINT_CLICK ignores bad keys and disabled hint tracking', async () => {
+  harness.reset();
+  for (const key of ['', 'x'.repeat(201), 42, '__proto__', 'constructor', 'prototype']) {
+    harness.listeners.message({ type: 'RADDLE_HINT_CLICK', key }, { id: 'test-extension' });
+  }
+  await flush();
+  assert.deepEqual(harness.storageRecord['raddleCompanion.v1']?.puzzles ?? {}, {});
+
+  harness.seedStorage({ 'raddleCompanion.v1': { settings: { trackHints: false }, puzzles: {} } });
+  harness.listeners.message({ type: 'RADDLE_HINT_CLICK', key: '42' }, { id: 'test-extension' });
+  await flush();
+  assert.equal(harness.storageRecord['raddleCompanion.v1'].puzzles['42'], undefined);
+});
+
+test('messages from another extension are ignored', async () => {
+  harness.reset();
+  harness.listeners.message({ type: 'RADDLE_HINT_CLICK', key: '42' }, { id: 'other-extension' });
+  await flush();
+  assert.equal(harness.storageRecord['raddleCompanion.v1'], undefined);
+});
+
+test('onInstalled and onStartup arm the stored reminder', async () => {
+  harness.reset();
+  harness.seedStorage({
+    'raddleCompanion.v1': { settings: { reminderEnabled: true, reminderTime: '06:15' }, puzzles: {} }
+  });
+  harness.listeners.installed();
+  await flush();
+  assert.equal(harness.calls.alarms.length, 1);
+  harness.listeners.startup();
+  await flush();
+  assert.equal(harness.calls.alarms.length, 2);
+});
+
+test('an unrelated alarm is ignored', async () => {
+  harness.reset();
+  harness.listeners.alarm({ name: 'some-other-alarm' });
+  await flush();
+  assert.equal(harness.calls.alarms.length, 0);
+});
+
+test('the daily reminder reports an at-risk streak', async () => {
+  harness.reset();
+  const yesterday = addDays(todayKey(), -1);
+  harness.seedStorage({
+    'raddleCompanion.v1': {
+      settings: { reminderEnabled: true, reminderTime: '20:00', streakAlertsEnabled: true },
+      puzzles: { a: { date: yesterday, completed: true } }
+    }
+  });
+  harness.listeners.alarm({ name: 'raddle-daily-reminder' });
+  await flush();
+
+  const [id, options] = harness.calls.notifications[0];
+  assert.equal(id, 'raddle-daily-reminder');
+  assert.match(options.title, /streak is at risk/);
+  assert.equal(harness.calls.alarms.length, 1, 'the alarm is re-armed');
 });

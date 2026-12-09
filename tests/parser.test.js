@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
+import { parsePuzzleDate } from '../shared/helpers.js';
 import { Document, Node } from './support/dom-shim.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -12,7 +13,7 @@ const parserSource = fs.readFileSync(path.resolve(here, '../content/parser.js'),
 // content/parser.js is a classic content script (an IIFE that assigns
 // window.RaddleParser), so load it in a vm with a minimal window and Node shim.
 function loadParser() {
-  const sandbox = { window: {}, Node };
+  const sandbox = { window: {}, Node, URL };
   vm.createContext(sandbox);
   vm.runInContext(parserSource, sandbox, { filename: 'content/parser.js' });
   return sandbox.window.RaddleParser;
@@ -166,10 +167,20 @@ test('parse accepts an ISO date header without letters', () => {
   assert.equal(state.date, '2026-11-22');
 });
 
-test('parse detects completion from a visible congratulations banner', () => {
+test('parse does not trust a congratulations phrase while a rung is still active', () => {
   const { doc, gameArea } = buildFixture();
   gameArea.appendChild(doc.createTextNode('Congratulations, you solved it!'));
   const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.completed, false);
+});
+
+test('parse detects completion from a banner once no rung is active', () => {
+  const { doc, gameArea, activeInput, rung2 } = buildFixture();
+  rung2.removeChild(activeInput);
+  rung2.removeAttribute('data-active');
+  gameArea.appendChild(doc.createTextNode('Congratulations, you solved it!'));
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.activeIndex, -1);
   assert.equal(state.completed, true);
 });
 
@@ -190,4 +201,114 @@ test('parse reads the direction toggle for upward puzzles', () => {
   direction.textContent = 'Solve upwards ↑';
   const state = plain(parser.parse(doc, 'https://raddle.quest/'));
   assert.equal(state.direction, 'down');
+});
+
+test('parse treats a rung with the current-answer class as active', () => {
+  const { doc, rung2 } = buildFixture();
+  rung2.removeAttribute('data-active');
+  rung2.classList.add('raddle-rung-current-answer');
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.activeIndex, 2);
+});
+
+test('parse falls back to the length badge when the input placeholder is empty', () => {
+  const { doc, activeInput } = buildFixture();
+  activeInput.setAttribute('placeholder', '');
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.rungs[2].length, 5);
+});
+
+test('parse marks a disabled active input as not editable', () => {
+  const { doc, activeInput } = buildFixture();
+  activeInput.disabled = true;
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.rungs[2].editable, false);
+});
+
+test('parse tolerates a missing theme, heading and direction button', () => {
+  const { doc, gameArea, direction } = buildFixture();
+  const heading = doc.querySelector('main h2');
+  const theme = doc.querySelector('main a[href^="/archive/"]');
+  heading.parentElement.removeChild(heading);
+  theme.parentElement.removeChild(theme);
+  direction.parentElement.removeChild(direction);
+
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.theme, null);
+  assert.equal(state.themeSlug, null);
+  assert.equal(state.fromWord, null);
+  assert.equal(state.toWord, null);
+  assert.equal(state.direction, 'down');
+  assert.equal(gameArea.parentElement, doc.querySelector('main'));
+});
+
+test('parse still reads the ladder when #game-area is missing', () => {
+  const { doc, gameArea } = buildFixture();
+  gameArea.parentElement.removeChild(gameArea);
+  doc.querySelector('main').appendChild(
+    element(doc, 'div', { id: 'ladder-step-0' }, element(doc, 'div', { class: 'py-3' }, 'COLD'))
+  );
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.rungs.length, 1);
+  assert.equal(state.rungs[0].displayText, 'COLD');
+});
+
+test('parse keys a puzzle by page URL when neither number nor date is available', () => {
+  const { doc } = buildFixture();
+  doc.body.children[0].textContent = 'No puzzle number here';
+  doc.querySelector('.font-mono').textContent = '';
+  const state = plain(parser.parse(doc, 'https://raddle.quest/archive/animals'));
+  assert.equal(state.key, 'page:/archive/animals');
+});
+
+test('parse excludes the "Solved clues" heading variant', () => {
+  const { doc, usedHeading } = buildFixture();
+  usedHeading.textContent = 'Solved clues';
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.clues.some((clue) => /Double a letter/.test(clue.text)), false);
+});
+
+test('parse replaces every question span with a caret in the clue key', () => {
+  const doc = new Document();
+  const parent = element(
+    doc,
+    'div',
+    { class: 'clue' },
+    'Mix ',
+    element(doc, 'span', { class: 'raddle-clue-question' }, 'CAT'),
+    ' with ',
+    element(doc, 'span', { class: 'raddle-clue-question' }, 'DOG')
+  );
+  doc.body.appendChild(element(doc, 'div', { id: 'game-area' }, parent));
+
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.clues.length, 1);
+  assert.equal(state.clues[0].key, 'Mix ^ with ^');
+});
+
+test('parse does not infer completion from a single-rung ladder', () => {
+  const doc = new Document();
+  const rung = element(doc, 'div', { id: 'ladder-step-0' }, element(doc, 'div', { class: 'py-3' }, 'COLD'));
+  doc.body.appendChild(element(doc, 'div', { id: 'game-area' }, rung));
+
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.activeIndex, -1);
+  assert.equal(state.completed, false);
+});
+
+test('parser date normalization stays in sync with shared/helpers.js', () => {
+  const cases = [
+    ['https://raddle.quest/2026/11/22', 'Sun, November 23, 2026'],
+    ['https://raddle.quest/', 'Sun, November 22, 2026'],
+    ['https://raddle.quest/', '2026-11-22'],
+    ['https://raddle.quest/2026/13/45', 'Sun, November 22, 2026'],
+    ['https://raddle.quest/', 'Nothing here'],
+    ['https://raddle.quest/', '']
+  ];
+  for (const [url, header] of cases) {
+    const { doc } = buildFixture();
+    doc.querySelector('.font-mono').textContent = header;
+    const state = plain(parser.parse(doc, url));
+    assert.equal(state.date, parsePuzzleDate(url, header), `${url} | ${header}`);
+  }
 });

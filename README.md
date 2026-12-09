@@ -32,7 +32,7 @@ It deliberately **never reads the site's answer YAML**, never auto-solves, and s
 
 If the puzzle tab was already open before you installed or reloaded the extension, the panel injects its read-only observer automatically — no page refresh needed.
 
-Requires Chrome 114+ for `chrome.sidePanel`.
+Requires Chrome 116+ (`chrome.sidePanel.open` / `setPanelBehavior`).
 
 ## Permissions
 
@@ -51,6 +51,7 @@ No build step or dependencies. The code is plain ES modules and classic content 
 
 ```sh
 npm test        # dependency-free unit and regression tests via node:test
+npm run check   # syntax-check every source file and verify manifest/package versions agree
 npm run icons   # regenerate PNG icons (Python stdlib only)
 ```
 
@@ -72,7 +73,7 @@ scripts/generate-icons.py
 
 ### Selector maintenance
 
-The parser depends on raddle.quest's current DOM hooks: `#game-area`, `#ladder-step-N`, `.raddle-rung-current-answer`, `.raddle-clue-question`, `input[placeholder*="("]`, and the `Show hint` button. Hint detection also reads the `opacity-50` class on wrong clue rows and the blanked green word. If the site changes its markup, update `content/parser.js` and add a fixture-based test.
+The parser depends on raddle.quest's current DOM hooks: `#game-area`, `#ladder-step-N`, `.raddle-rung-current-answer`, `.raddle-clue-question`, `input[type="text"]` (length from its placeholder or, for the active rung, the `(N)` badge), and the `Show hint` button. Hint detection also reads the `opacity-50` class on wrong clue rows and the blanked green word. If the site changes its markup, update `content/parser.js` and add a fixture-based test.
 
 ## Privacy
 

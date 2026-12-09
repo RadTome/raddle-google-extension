@@ -5,6 +5,9 @@ export const STORAGE_KEY = 'raddleCompanion.v1';
 export const REMINDER_ALARM = 'raddle-daily-reminder';
 export const RADDLE_ORIGIN = 'https://raddle.quest';
 
+// Keys that could reach an object's prototype through bracket assignment.
+export const UNSAFE_KEYS = Object.freeze(new Set(['__proto__', 'constructor', 'prototype']));
+
 export const DEFAULT_SETTINGS = Object.freeze({
   reminderEnabled: false,
   reminderTime: '20:00',
@@ -46,6 +49,18 @@ export function dateKeyFromParts(year, month, day) {
   ].join('-');
 }
 
+/** True only for a real calendar date (rejects 2026-13-45 and 2026-02-30). */
+export function isValidDateKey(dateKey) {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(String(dateKey ?? ''));
+  if (!match) return false;
+  const [year, month, day] = match.slice(1).map(Number);
+  if (month < 1 || month > 12 || day < 1) return false;
+  const date = new Date(year, month - 1, day);
+  return (
+    date.getFullYear() === year && date.getMonth() === month - 1 && date.getDate() === day
+  );
+}
+
 /**
  * Extract a puzzle date from a URL like /2026/11/22 or from the site's
  * human-readable header like "Sun, November 22, 2026".
@@ -53,7 +68,8 @@ export function dateKeyFromParts(year, month, day) {
 export function parsePuzzleDate(url, headerText) {
   const urlMatch = String(url ?? '').match(/\/(\d{4})\/(\d{2})\/(\d{2})/);
   if (urlMatch) {
-    return dateKeyFromParts(urlMatch[1], urlMatch[2], urlMatch[3]);
+    const fromUrl = dateKeyFromParts(urlMatch[1], urlMatch[2], urlMatch[3]);
+    if (isValidDateKey(fromUrl)) return fromUrl;
   }
 
   const text = normalizeText(headerText);
@@ -64,22 +80,29 @@ export function parsePuzzleDate(url, headerText) {
       july: 7, august: 8, september: 9, october: 10, november: 11, december: 12
     };
     const month = months[named[1].toLowerCase()];
-    if (month) return dateKeyFromParts(named[3], month, named[2]);
+    if (month) {
+      const fromHeader = dateKeyFromParts(named[3], month, named[2]);
+      if (isValidDateKey(fromHeader)) return fromHeader;
+    }
   }
 
   // `new Date('YYYY-MM-DD')` is UTC midnight and rolls into the previous day
   // in negative-offset timezones; parse calendar dates as local parts.
   const iso = text.match(/^(\d{4})-(\d{2})-(\d{2})$/);
-  if (iso) return dateKeyFromParts(iso[1], iso[2], iso[3]);
+  if (iso) {
+    const fromIso = dateKeyFromParts(iso[1], iso[2], iso[3]);
+    if (isValidDateKey(fromIso)) return fromIso;
+  }
 
   const parsed = new Date(text);
   if (!Number.isNaN(parsed.getTime())) {
-    return dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+    const key = dateKeyFromParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
+    return isValidDateKey(key) ? key : null;
   }
   return null;
 }
 
-/** Stable clue key: the highlighted current word is replaced with ^. */
+/** Stable clue key: whitespace-normalized clue text with the current word as ^. */
 export function stableClueKey(textWithCaret) {
   return normalizeText(textWithCaret);
 }
@@ -96,6 +119,7 @@ export function formatDuration(ms) {
 }
 
 export function addDays(dateKey, days) {
+  if (!isValidDateKey(dateKey)) return null;
   const [y, m, d] = String(dateKey).split('-').map(Number);
   const date = new Date(y, m - 1, d);
   date.setDate(date.getDate() + days);
@@ -119,7 +143,7 @@ export function primaryTabLabel(state, now = new Date()) {
  * `dates` is an iterable of YYYY-MM-DD keys for completed puzzles.
  */
 export function computeStreak(dates, now = new Date()) {
-  const unique = new Set([...dates].filter(Boolean));
+  const unique = new Set([...(dates ?? [])].filter(Boolean));
   if (unique.size === 0) return 0;
 
   const today = todayKey(now);
@@ -135,7 +159,7 @@ export function computeStreak(dates, now = new Date()) {
   return streak;
 }
 
-function isRecord(value) {
+export function isRecord(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
@@ -159,7 +183,7 @@ export function computeStats(data, now = new Date()) {
     notes: records.reduce(
       (sum, r) =>
         sum +
-        Object.values(isRecord(r.rungs) ? r.rungs : {}).filter(
+        (Array.isArray(r.rungs) ? r.rungs : isRecord(r.rungs) ? Object.values(r.rungs) : []).filter(
           (x) => typeof x?.note === 'string' && x.note.trim()
         ).length +
         Object.values(isRecord(r.clues) ? r.clues : {}).filter(
@@ -242,7 +266,7 @@ export function reconcileClues({ existing = {}, current = [], vanishedKeys = [],
   if (siteCompleted || completed) {
     for (const [key, clue] of Object.entries(clues)) {
       if (clue.pinned === true) continue;
-      const answerMatch = String(clue.text ?? '').match(/→\s*([A-Za-z0-9'’\- ]+?)\s*$/);
+      const answerMatch = String(clue.text ?? '').match(/→\s*([\p{L}\p{N}'’&\- ]+?)\s*$/u);
       if (answerMatch) {
         clues[key] = {
           ...clue,
@@ -553,19 +577,120 @@ export function isValidReminderTime(time) {
   return /^([01]\d|2[0-3]):[0-5]\d$/.test(String(time ?? ''));
 }
 
+export const CLUE_STATUS_ORDER = ['none', 'candidate', 'ruled', 'used'];
+
+// Derived from DEFAULT_SETTINGS so a new setting is never silently dropped on import.
+const IMPORT_SETTING_TYPES = Object.fromEntries(
+  Object.entries(DEFAULT_SETTINGS).map(([key, value]) => [key, typeof value])
+);
+
+function sanitizeRungEntry(rung) {
+  const entry = isRecord(rung) ? rung : {};
+  return {
+    ...(typeof entry.guess === 'string' ? { guess: entry.guess.slice(0, 500) } : {}),
+    ...(typeof entry.note === 'string' ? { note: entry.note.slice(0, 5000) } : {})
+  };
+}
+
+/** Coerce one imported puzzle record into the shapes the panel writes. */
+export function normalizeImportedRecord(record) {
+  const normalized = {
+    completed: record.completed === true,
+    manuallyCompleted: record.manuallyCompleted === true
+  };
+
+  for (const field of ['key', 'date', 'theme', 'themeSlug', 'fromWord', 'toWord', 'direction']) {
+    if (typeof record[field] === 'string') normalized[field] = record[field];
+  }
+  for (const field of [
+    'num',
+    'startedAt',
+    'completedAt',
+    'updatedAt',
+    'hintClicks',
+    'lastActiveIndex',
+    'celebratedAt',
+    'activeIndex',
+    'rungCount'
+  ]) {
+    if (Number.isFinite(record[field])) normalized[field] = record[field];
+  }
+
+  // rungs is persisted as an index-keyed array; accept only sane entries and
+  // preserve numeric indices when importing legacy object-shaped rungs.
+  let rungs = [];
+  if (Array.isArray(record.rungs)) {
+    rungs = record.rungs.slice(0, 100).map(sanitizeRungEntry);
+  } else if (isRecord(record.rungs)) {
+    const indexed = new Map();
+    let maxIndex = -1;
+    for (const [k, v] of Object.entries(record.rungs)) {
+      if (!/^(0|[1-9]\d?)$/.test(k)) continue;
+      const idx = Number(k);
+      indexed.set(idx, sanitizeRungEntry(v));
+      if (idx > maxIndex) maxIndex = idx;
+    }
+    rungs = Array.from({ length: maxIndex + 1 }, (_, i) => indexed.get(i) ?? {});
+  }
+  normalized.rungs = rungs;
+
+  const clues = {};
+  for (const [clueKey, clue] of Object.entries(isRecord(record.clues) ? record.clues : {})) {
+    if (UNSAFE_KEYS.has(clueKey) || !isRecord(clue)) continue;
+    clues[clueKey.slice(0, 500)] = {
+      text: typeof clue.text === 'string' ? clue.text.slice(0, 2000) : '',
+      currentWord: typeof clue.currentWord === 'string' ? clue.currentWord.slice(0, 200) : '',
+      status: CLUE_STATUS_ORDER.includes(clue.status) ? clue.status : 'none',
+      ...(clue.pinned === true ? { pinned: true } : {}),
+      ...(typeof clue.answer === 'string' ? { answer: clue.answer.slice(0, 200) } : {}),
+      ...(Number.isFinite(clue.order) ? { order: clue.order } : {}),
+      ...(Number.isFinite(clue.solvedAt) ? { solvedAt: clue.solvedAt } : {})
+    };
+  }
+  normalized.clues = clues;
+  return normalized;
+}
+
+/** Validate an untrusted import payload before it is merged into storage. */
+export function sanitizeImportedData(parsed) {
+  if (!isRecord(parsed)) {
+    throw new Error('Not a Raddle Companion export');
+  }
+  if (!isRecord(parsed.puzzles)) {
+    throw new Error('Invalid puzzles in export');
+  }
+
+  const puzzles = {};
+  let puzzleCount = 0;
+  for (const [key, record] of Object.entries(parsed.puzzles)) {
+    if (UNSAFE_KEYS.has(key)) continue;
+    if (!isRecord(record)) continue;
+    puzzleCount += 1;
+    if (puzzleCount > 10_000) throw new Error('Too many puzzles in export');
+    puzzles[key] = normalizeImportedRecord(record);
+  }
+
+  const raw = isRecord(parsed.settings) ? parsed.settings : {};
+  const settings = {};
+  for (const [key, type] of Object.entries(IMPORT_SETTING_TYPES)) {
+    if (typeof raw[key] !== type) continue;
+    if (key === 'reminderTime' && !isValidReminderTime(raw[key])) continue;
+    settings[key] = raw[key];
+  }
+  return { settings, puzzles };
+}
+
 /** Compute the next local occurrence time for a HH:MM reminder. */
 export function nextReminderTime(time, now = new Date()) {
   const value = isValidReminderTime(time) ? time : DEFAULT_SETTINGS.reminderTime;
   const [hours, minutes] = value.split(':').map(Number);
-  const safeHours = hours;
-  const safeMinutes = minutes;
 
   const when = new Date(
     now.getFullYear(),
     now.getMonth(),
     now.getDate(),
-    safeHours,
-    safeMinutes,
+    hours,
+    minutes,
     0,
     0
   );
@@ -578,8 +703,23 @@ export function nextReminderTime(time, now = new Date()) {
 export function puzzleUrl(dateKey) {
   const date = String(dateKey ?? '');
   // Archive metadata is remote input; never build a link from arbitrary text.
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return RADDLE_ORIGIN;
+  if (!isValidDateKey(date)) return RADDLE_ORIGIN;
   return `${RADDLE_ORIGIN}/${date.replaceAll('-', '/')}`;
+}
+
+/**
+ * Shape-check a puzzle state before trusting it: it is page-derived input that
+ * drives storage writes and rendering.
+ */
+export function isValidPuzzleState(state) {
+  if (!isRecord(state)) return false;
+  if (typeof state.key !== 'string' || !state.key || state.key.length > 200) return false;
+  if (UNSAFE_KEYS.has(state.key)) return false;
+  if (state.rungs != null && (!Array.isArray(state.rungs) || state.rungs.length > 100)) return false;
+  if (state.clues != null && (!Array.isArray(state.clues) || state.clues.length > 500)) return false;
+  if (state.num != null && !Number.isFinite(state.num)) return false;
+  if (state.activeIndex != null && !Number.isInteger(state.activeIndex)) return false;
+  return true;
 }
 
 /** Check whether a tab's committed or pending URL belongs to raddle.quest. */

@@ -1,15 +1,19 @@
 import {
+  CLUE_STATUS_ORDER,
   RADDLE_ORIGIN,
+  STORAGE_KEY,
   analyzeClueLength,
   computeStats,
   explainClue,
   findRevealedClueKey,
   formatDuration,
-  isValidReminderTime,
+  isRecord,
+  isValidPuzzleState,
   pickRaddleTab,
   primaryTabLabel,
   puzzleUrl,
   reconcileClues,
+  sanitizeImportedData,
   sortCluesForDisplay,
   todayKey
 } from '../shared/helpers.js';
@@ -20,12 +24,13 @@ const $ = (selector) => document.querySelector(selector);
 let currentState = null;
 let lastRecord = null;
 let archiveThemes = null;
+let archivePromise = null;
+let trackedTabId = null;
 // Every mutation/rendering task runs through one chain so renders cannot be
 // stale and quick clicks cannot interleave their store writes.
 let stateQueue = Promise.resolve();
 let uiGeneration = 0;
 let clearing = false;
-let lastRealActiveIndex = -1;
 const pendingRungEdits = new Map();
 let noteSaveTimer = null;
 
@@ -57,8 +62,8 @@ async function flushRungEdits() {
     for (const { key, rungIndex, field, value } of edits) {
       const record = data.puzzles[key];
       if (!record) continue;
-      record.rungs ??= [];
-      record.rungs[rungIndex] ??= {};
+      if (!Array.isArray(record.rungs)) record.rungs = [];
+      if (!isRecord(record.rungs[rungIndex])) record.rungs[rungIndex] = {};
       record.rungs[rungIndex][field] = value;
       record.updatedAt = Date.now();
     }
@@ -66,6 +71,7 @@ async function flushRungEdits() {
 }
 
 function scheduleRungEdit(key, rungIndex, field, value) {
+  if (clearing) return;
   pendingRungEdits.set(`${key}|${rungIndex}|${field}`, { key, rungIndex, field, value });
   clearTimeout(noteSaveTimer);
   noteSaveTimer = setTimeout(() => void enqueue(flushRungEdits), 200);
@@ -143,9 +149,9 @@ async function getRaddleTab() {
 async function askTabForState(tabId) {
   try {
     const response = await chrome.tabs.sendMessage(tabId, { type: 'RADDLE_GET_STATE' });
-    return response?.payload ?? null;
+    return { connected: true, payload: response?.payload ?? null };
   } catch (_) {
-    return null;
+    return { connected: false, payload: null };
   }
 }
 
@@ -167,47 +173,57 @@ function updatePrimaryTabLabel(state) {
   if (tab) tab.textContent = primaryTabLabel(state);
 }
 
-async function refreshState() {
-  const tab = await getRaddleTab();
-  if (!tab) {
-    void enqueue(async () => {
-      currentState = null;
-      lastRecord = null;
-      applyColorScheme(systemColorScheme());
-      updatePrimaryTabLabel(null);
-      $('#connection').textContent = 'Open raddle.quest to begin';
-      await renderToday();
-    });
-    return;
-  }
-
-  $('#connection').textContent = 'Connecting to raddle.quest…';
-  if (!tab.url && tab.pendingUrl) return;
-  let payload = await askTabForState(tab.id);
-
-  // The tab may have been open before the extension was installed/reloaded.
-  if (!payload) {
-    const injected = await ensureContentScript(tab.id);
-    if (injected) payload = await askTabForState(tab.id);
-  }
-
-  if (payload) {
-    handleState(payload);
-    return;
-  }
-
+function clearTrackedState(connectionText) {
+  const stateAtRequest = currentState;
   void enqueue(async () => {
+    // A newer state arrived while this clear was queued: keep it.
+    if (currentState !== stateAtRequest) return;
     currentState = null;
     lastRecord = null;
     applyColorScheme(systemColorScheme());
     updatePrimaryTabLabel(null);
-    $('#connection').textContent = 'Could not connect — reload raddle.quest';
+    $('#connection').textContent = connectionText;
     await renderToday();
   });
 }
 
+async function refreshState() {
+  const tab = await getRaddleTab();
+  if (!tab) {
+    trackedTabId = null;
+    clearTrackedState('Open raddle.quest to begin');
+    return;
+  }
+
+  trackedTabId = tab.id ?? null;
+  $('#connection').textContent = 'Connecting to raddle.quest…';
+  if (!tab.url && tab.pendingUrl) return;
+  let response = await askTabForState(tab.id);
+
+  // The tab may have been open before the extension was installed/reloaded.
+  if (!response.connected) {
+    const injected = await ensureContentScript(tab.id);
+    if (trackedTabId !== tab.id) return;
+    if (injected) response = await askTabForState(tab.id);
+  }
+  if (trackedTabId !== tab.id) return;
+
+  if (response.payload && isValidPuzzleState(response.payload)) {
+    handleState(response.payload);
+    return;
+  }
+  if (response.connected) {
+    // The content script answered, there is just no (readable) puzzle here.
+    clearTrackedState(
+      response.payload ? 'Could not read the puzzle on this page' : 'Open a puzzle on raddle.quest'
+    );
+    return;
+  }
+  clearTrackedState('Could not connect — reload raddle.quest');
+}
+
 function handleState(state) {
-  if (clearing) return;
+  if (clearing || !isValidPuzzleState(state)) return;
   const previousState = currentState;
   currentState = state;
   applyColorScheme(state.colorScheme ?? systemColorScheme());
@@ -216,7 +232,6 @@ function handleState(state) {
     selectedRungKey = state.key;
     selectedRungIndex = null;
     rungSelectionPinned = false;
-    lastRealActiveIndex = -1;
   }
   $('#connection').textContent = state.num
     ? `Tracking Raddle #${state.num}`
@@ -236,10 +251,12 @@ async function mergeState(state, previousState) {
     const existing = data.puzzles[state.key] ?? {};
     const now = Date.now();
     const samePuzzle = previousState?.key === state.key;
+    const incomingRungs = Array.isArray(state.rungs) ? state.rungs : [];
+    const incomingClues = Array.isArray(state.clues) ? state.clues : [];
 
     const previousRungs = previousState?.rungs ?? [];
     const newlySolved = samePuzzle
-      ? (state.rungs ?? []).filter(
+      ? incomingRungs.filter(
           (rung) =>
             !rung.isAnchor &&
             rung.displayText &&
@@ -247,66 +264,94 @@ async function mergeState(state, previousState) {
         )
       : [];
 
-    const currentKeys = new Set((state.clues ?? []).map((clue) => clue.key));
+    const currentKeys = new Set(incomingClues.map((clue) => clue.key));
     const vanished = samePuzzle
       ? (previousState.clues ?? []).filter((clue) => !currentKeys.has(clue.key))
       : [];
 
-    // Answers and vanished clues are zipped by position; pin only when the
-    // counts agree, never when a clue vanished for an unrelated reason.
-    const unambiguous = vanished.length > 0 && vanished.length === newlySolved.length;
+    // Answers and vanished clues are zipped by position, but the site sorts
+    // clues by text, not rung order, so pair only a single clue with a single
+    // solved rung. Everything else is left to the rewrite-based cleanup.
+    const unambiguous = vanished.length === 1 && newlySolved.length === 1;
     const vanishedKeys = unambiguous ? vanished.map((clue) => clue.key) : [];
     const solvedAnswers = unambiguous ? newlySolved.map((rung) => rung.displayText) : [];
 
-    // Compare only against the last *real* active index: a -1 broadcast during
-    // a site re-render must not mask the next genuine advance (either
-    // direction, since upward puzzles move to lower indices).
+    // Compare only against the last *real* active index persisted for this
+    // puzzle: a -1 broadcast during a site re-render must not mask the next
+    // genuine advance (either direction, since upward puzzles move to lower
+    // indices), and reading from storage avoids races across puzzle switches.
     const activeIndex = state.activeIndex;
+    const previousActive = Number.isInteger(existing.lastActiveIndex)
+      ? existing.lastActiveIndex
+      : -1;
     const activeChanged = Boolean(
-      samePuzzle &&
-        Number.isInteger(activeIndex) &&
+      Number.isInteger(activeIndex) &&
         activeIndex >= 0 &&
-        lastRealActiveIndex >= 0 &&
-        activeIndex !== lastRealActiveIndex
+        previousActive >= 0 &&
+        activeIndex !== previousActive
     );
-    if (Number.isInteger(activeIndex) && activeIndex >= 0) lastRealActiveIndex = activeIndex;
     const siteCompleted = Boolean(state.completed);
 
     // A hint masks the green word in every wrong clue, so a fresh panel has no
     // stored word to measure against. Recover it from the visible previous rung
     // (downward puzzles) to keep the length filter working after a hint.
     const sourceWord =
-      state.direction === 'up' ? null : (state.rungs?.[activeIndex - 1]?.displayText ?? null);
+      state.direction === 'up' ? null : (incomingRungs[activeIndex - 1]?.displayText ?? null);
     const currentClues = sourceWord
-      ? (state.clues ?? []).map((clue) =>
+      ? incomingClues.map((clue) =>
           clue.currentWord?.trim() ? clue : { ...clue, currentWord: sourceWord }
         )
-      : (state.clues ?? []);
+      : incomingClues;
 
-    const clues = reconcileClues({
-      existing: existing.clues ?? {},
-      current: currentClues,
-      vanishedKeys,
-      solvedAnswers,
-      activeChanged,
-      siteCompleted
-    });
+    const existingClues = isRecord(existing.clues) ? existing.clues : {};
+    // A transient empty bank (site re-render, or all clues moved under "Used
+    // clues") must not drop the player's marks. On completion, run the cleanup.
+    const shouldReconcile =
+      currentClues.length > 0 || !Object.keys(existingClues).length || siteCompleted;
+    const clues = shouldReconcile
+      ? reconcileClues({
+          existing: existingClues,
+          current: currentClues,
+          vanishedKeys,
+          solvedAnswers,
+          activeChanged,
+          siteCompleted
+        })
+      : existingClues;
 
-    const rungs = (state.rungs ?? []).map((rung, index) => ({
-      ...(existing.rungs?.[index] ?? {}),
-      index,
-      length: rung.length,
-      typed: rung.typed,
-      active: rung.active,
-      isAnchor: rung.isAnchor,
-      displayText: rung.displayText
-    }));
+    // Keep stored rungs the site has not reported (yet): a partial parse must
+    // not erase per-rung notes.
+    const existingRungs = Array.isArray(existing.rungs) ? existing.rungs : [];
+    const rungs = [];
+    const rungCount = Math.max(incomingRungs.length, existingRungs.length);
+    for (let index = 0; index < rungCount; index += 1) {
+      const prior = isRecord(existingRungs[index]) ? existingRungs[index] : {};
+      const rung = incomingRungs[index];
+      rungs[index] = rung
+        ? {
+            ...prior,
+            index,
+            length: rung.length,
+            typed: rung.typed,
+            active: rung.active,
+            isAnchor: rung.isAnchor,
+            displayText: rung.displayText
+          }
+        : prior;
+    }
 
     const alreadyCompleted = Boolean(
       existing.completed || existing.completedAt || existing.manuallyCompleted
     );
     const manuallyCompleted = Boolean(existing.manuallyCompleted);
     const completed = Boolean(state.completed || alreadyCompleted);
+    // First sighting of an already-finished puzzle: keep startedAt null (so it
+    // is excluded from average solve time) and mark it celebrated so the
+    // victory overlay does not replay for a solve the panel never watched.
+    const firstObservation = Object.keys(existing).length === 0;
+    const observedAlreadyCompleted = firstObservation && Boolean(state.completed);
+    const startedAt =
+      existing.startedAt !== undefined ? existing.startedAt : observedAlreadyCompleted ? null : now;
 
     data.puzzles[state.key] = {
       ...existing,
@@ -324,9 +369,14 @@ async function mergeState(state, previousState) {
       clues,
       completed,
       manuallyCompleted,
-      startedAt: existing.startedAt ?? now,
+      startedAt,
       updatedAt: now,
-      completedAt: completed ? (existing.completedAt ?? now) : null
+      completedAt: completed ? (existing.completedAt ?? now) : null,
+      lastActiveIndex:
+        Number.isInteger(activeIndex) && activeIndex >= 0
+          ? activeIndex
+          : (existing.lastActiveIndex ?? null),
+      celebratedAt: existing.celebratedAt ?? (observedAlreadyCompleted ? now : undefined)
     };
   });
 }
@@ -427,7 +477,6 @@ function renderPuzzleCard(record) {
   );
 }
 
-const CLUE_STATUS_ORDER = ['none', 'candidate', 'ruled', 'used'];
 const CLUE_STATUS_LABELS = {
   none: 'Mark',
   candidate: 'Maybe',
@@ -441,11 +490,12 @@ const CLUE_STATUS_ICONS = {
   used: '🏆'
 };
 
-function clueStatus(status, clueKey, pinned = false) {
+function clueStatus(status, clueKey, pinned = false, puzzleKey = null) {
   return h('button', {
     type: 'button',
     class: `clue-status status-${status}`,
     'data-clue-key': clueKey,
+    ...(puzzleKey ? { 'data-puzzle-key': puzzleKey } : {}),
     ...(pinned ? { disabled: true } : {}),
     title: pinned ? 'Solved clue — pinned as used' : 'Click to change status',
     'aria-label': pinned
@@ -534,7 +584,7 @@ function renderClues(record, settings = {}) {
         'div',
         { class: `clue-row${revealed ? ' revealed' : ''}` },
         clueMain,
-        clueStatus(status, key, clue.pinned === true)
+        clueStatus(status, key, clue.pinned === true, record.key)
       )
     );
   }
@@ -885,9 +935,14 @@ async function loadArchive() {
     });
   themes.sort((a, b) => (b.puzzles[0]?.num ?? 0) - (a.puzzles[0]?.num ?? 0));
 
-  await updateStore((data) => {
-    data.archiveCache = { fetchedAt: Date.now(), themes };
-  });
+  try {
+    await updateStore((data) => {
+      data.archiveCache = { fetchedAt: Date.now(), themes };
+    });
+  } catch (error) {
+    // A full or failing cache must not hide a successfully fetched archive.
+    console.warn('[Raddle Companion] could not cache the archive manifest', error);
+  }
   return themes;
 }
 
@@ -899,10 +954,14 @@ async function renderArchive() {
   }
   list.textContent = 'Loading archive metadata…';
   try {
-    archiveThemes = await loadArchive();
+    // Share one request when the user switches tabs during the first fetch.
+    archivePromise ??= loadArchive();
+    archiveThemes = await archivePromise;
     renderThemeList();
   } catch (error) {
     list.textContent = `Could not load archive: ${error.message}`;
+  } finally {
+    archivePromise = null;
   }
 }
 
@@ -1064,48 +1123,6 @@ async function exportData() {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-const IMPORT_SETTING_TYPES = {
-  reminderEnabled: 'boolean',
-  reminderTime: 'string',
-  trackHints: 'boolean',
-  streakAlertsEnabled: 'boolean',
-  lengthFilterEnabled: 'boolean',
-  clueExplanationsEnabled: 'boolean',
-  rungNotesOpen: 'boolean',
-  celebrationsEnabled: 'boolean'
-};
-
-function sanitizeImportedData(parsed) {
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Not a Raddle Companion export');
-  }
-  if (!parsed.puzzles || typeof parsed.puzzles !== 'object' || Array.isArray(parsed.puzzles)) {
-    throw new Error('Invalid puzzles in export');
-  }
-
-  const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-  const puzzles = {};
-  let puzzleCount = 0;
-  for (const [key, record] of Object.entries(parsed.puzzles)) {
-    if (UNSAFE_KEYS.has(key)) continue;
-    if (!record || typeof record !== 'object' || Array.isArray(record)) continue;
-    puzzleCount += 1;
-    if (puzzleCount > 10_000) throw new Error('Too many puzzles in export');
-    puzzles[key] = record;
-  }
-
-  const raw = parsed.settings && typeof parsed.settings === 'object' && !Array.isArray(parsed.settings)
-    ? parsed.settings
-    : {};
-  const settings = {};
-  for (const [key, type] of Object.entries(IMPORT_SETTING_TYPES)) {
-    if (typeof raw[key] !== type) continue;
-    if (key === 'reminderTime' && !isValidReminderTime(raw[key])) continue;
-    settings[key] = raw[key];
-  }
-  return { settings, puzzles };
-}
-
 async function importData(file) {
   if (!file) return;
   try {
@@ -1137,16 +1154,17 @@ document.querySelectorAll('.tab').forEach((button) => {
 
 $('#clue-list').addEventListener('click', (event) => {
   const button = event.target.closest('button[data-clue-key]');
-  if (!(button instanceof HTMLButtonElement) || !currentState) return;
-  const puzzleKey = currentState.key;
+  if (!(button instanceof HTMLButtonElement)) return;
+  const puzzleKey = button.dataset.puzzleKey;
   const key = button.dataset.clueKey;
+  if (!puzzleKey || !key) return;
 
   void enqueue(async () => {
     await updateStore((data) => {
       const record = data.puzzles[puzzleKey];
       if (!record) return;
-      record.clues ??= {};
-      record.clues[key] ??= {};
+      if (!isRecord(record.clues)) record.clues = {};
+      if (!isRecord(record.clues[key])) record.clues[key] = {};
       const current = record.clues[key].status ?? 'none';
       const nextIndex = (CLUE_STATUS_ORDER.indexOf(current) + 1) % CLUE_STATUS_ORDER.length;
       record.clues[key].status = CLUE_STATUS_ORDER[nextIndex];
@@ -1182,8 +1200,11 @@ $('#rung-tabs').addEventListener('click', (event) => {
 $('#rung-current').addEventListener('input', (event) => {
   const field = event.target;
   if (!(field instanceof HTMLInputElement || field instanceof HTMLTextAreaElement)) return;
-  if (field.dataset.rung === undefined || field.dataset.field === undefined || !currentState) return;
-  scheduleRungEdit(currentState.key, Number(field.dataset.rung), field.dataset.field, field.value);
+  const puzzleKey = field.dataset.puzzleKey;
+  if (field.dataset.rung === undefined || field.dataset.field === undefined || !puzzleKey) return;
+  // Use the key the field was rendered for: currentState may already point at
+  // the next puzzle while the old controls are still on screen.
+  scheduleRungEdit(puzzleKey, Number(field.dataset.rung), field.dataset.field, field.value);
 });
 
 $('#archive-search').addEventListener('input', () => {
@@ -1241,6 +1262,7 @@ $('#clear-data').addEventListener('click', () => {
       clearTimeout(noteSaveTimer);
       noteSaveTimer = null;
       pendingRungEdits.clear();
+      dismissCelebration();
       await stateQueue.catch(() => {});
       await clearStore();
       currentState = null;
@@ -1256,11 +1278,24 @@ $('#clear-data').addEventListener('click', () => {
     } finally {
       clearing = false;
     }
+    // Reconnect so the panel reflects the still-open puzzle instead of an
+    // empty view until the next tab event.
+    soft(refreshState());
   })();
 });
 
-chrome.runtime.onMessage.addListener((message) => {
-  if (message?.type === 'RADDLE_STATE' && message.payload) handleState(message.payload);
+chrome.runtime.onMessage.addListener((message, sender) => {
+  if (message?.type !== 'RADDLE_STATE') return;
+  if (sender?.id !== chrome.runtime.id) return;
+  // Only the tab the panel is tracking may drive its state; other raddle tabs
+  // (archive links open in new tabs) broadcast too.
+  if (trackedTabId == null || sender.tab?.id !== trackedTabId) return;
+  if (message.payload == null) {
+    clearTrackedState('Open a puzzle on raddle.quest');
+    return;
+  }
+  if (!isValidPuzzleState(message.payload)) return;
+  handleState(message.payload);
 });
 
 chrome.tabs.onActivated.addListener(() => soft(refreshState()));
@@ -1269,7 +1304,7 @@ chrome.tabs.onUpdated.addListener((_tabId, changeInfo) => {
 });
 
 chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== 'local' || !changes['raddleCompanion.v1']) return;
+  if (areaName !== 'local' || !changes[STORAGE_KEY]) return;
   if ($('#view-stats').classList.contains('active')) void enqueue(renderStats);
 });
 

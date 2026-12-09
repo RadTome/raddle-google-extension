@@ -158,3 +158,93 @@ test('writes scheduled after clearStore run after the remove', async () => {
   assert.deepEqual(calls.remove, [STORAGE_KEY]);
   assert.deepEqual(Object.keys((await getStore()).puzzles), ['b']);
 });
+
+test('getStore drops unsafe keys and non-record puzzle entries', async () => {
+  installStorage({
+    [STORAGE_KEY]: JSON.parse(
+      '{"puzzles":{"__proto__":{"x":1},"constructor":{"y":1},"prototype":{"z":1},"ok":{"completed":true},"bad":"text","arr":[1]}}'
+    )
+  });
+  const data = await getStore();
+  assert.deepEqual(Object.keys(data.puzzles), ['ok']);
+  assert.equal(data.puzzles.ok.completed, true);
+});
+
+test('getStore resets an invalid archiveCache to null', async () => {
+  for (const archiveCache of [
+    { themes: 'nope', fetchedAt: 1 },
+    { themes: [] },
+    { themes: [], fetchedAt: 'yesterday' },
+    []
+  ]) {
+    installStorage({ [STORAGE_KEY]: { archiveCache } });
+    assert.equal((await getStore()).archiveCache, null, JSON.stringify(archiveCache));
+  }
+});
+
+test('getStore falls back to defaults for non-object stored values', async () => {
+  installStorage({ [STORAGE_KEY]: [1, 2] });
+  assert.deepEqual(await getStore(), {
+    settings: { ...DEFAULT_SETTINGS },
+    puzzles: {},
+    archiveCache: null
+  });
+
+  installStorage({ [STORAGE_KEY]: { settings: [] } });
+  assert.deepEqual((await getStore()).settings, { ...DEFAULT_SETTINGS });
+});
+
+test('getStore rejects when the storage read fails', async () => {
+  installStorage();
+  const original = globalThis.chrome.storage.local.get;
+  globalThis.chrome.storage.local.get = async () => {
+    throw new Error('read failed');
+  };
+  try {
+    await assert.rejects(() => getStore(), /read failed/);
+  } finally {
+    globalThis.chrome.storage.local.get = original;
+  }
+});
+
+test('a failed write does not poison later updateStore calls', async () => {
+  installStorage();
+  const original = globalThis.chrome.storage.local.set;
+  let failNext = true;
+  globalThis.chrome.storage.local.set = async (values) => {
+    if (failNext) {
+      failNext = false;
+      throw new Error('quota exceeded');
+    }
+    return original(values);
+  };
+  try {
+    await assert.rejects(
+      () => updateStore((data) => { data.puzzles.a = { key: 'a' }; }),
+      /quota exceeded/
+    );
+    await updateStore((data) => { data.puzzles.b = { key: 'b' }; });
+    assert.deepEqual(Object.keys((await getStore()).puzzles), ['b']);
+  } finally {
+    globalThis.chrome.storage.local.set = original;
+  }
+});
+
+test('concurrent updateStore calls serialize their read-modify-write cycles', async () => {
+  installStorage({ [STORAGE_KEY]: { puzzles: {} } });
+  let active = 0;
+  let maxActive = 0;
+
+  const bump = (key) =>
+    updateStore(async (data) => {
+      active += 1;
+      maxActive = Math.max(maxActive, active);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      data.puzzles[key] = { key };
+      active -= 1;
+    });
+
+  await Promise.all([bump('a'), bump('b'), bump('c')]);
+  assert.equal(maxActive, 1, 'mutators must never overlap');
+  assert.deepEqual(Object.keys((await getStore()).puzzles).sort(), ['a', 'b', 'c']);
+});

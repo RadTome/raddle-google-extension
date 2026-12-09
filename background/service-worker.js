@@ -1,6 +1,7 @@
 import {
   REMINDER_ALARM,
   RADDLE_ORIGIN,
+  UNSAFE_KEYS,
   getStreakStatus,
   isValidReminderTime,
   nextReminderTime,
@@ -13,22 +14,28 @@ function absorb(promise, label) {
 }
 
 async function configurePanel() {
+  // If we cannot open the panel ourselves, keep Chrome's default action
+  // behavior instead of disabling it.
+  if (typeof chrome.sidePanel?.open !== 'function') return;
   try {
     // We open the panel ourselves so we can prepare the right tab first.
-    await chrome.sidePanel?.setPanelBehavior?.({ openPanelOnActionClick: false });
+    await chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false });
   } catch (error) {
     console.warn('[Raddle Companion] side panel behavior unavailable', error);
   }
 }
 
-// One shared promise: action clicks and Chrome's panel menu can fire together
-// or sequentially (sidePanel.onOpened fires after the panel document loads).
-let focusTask = null;
+// One shared promise per window: action clicks and Chrome's panel menu can
+// fire together or sequentially (sidePanel.onOpened fires after the panel
+// document loads). Keying by window keeps window B from reusing window A's task.
+const focusTasks = new Map();
 const recentOpenedTabByWindow = new Map();
 
 /** Focus an existing raddle.quest tab, or create one, then open the side panel. */
 function focusOrCreateRaddleTab(windowId) {
-  if (focusTask) return focusTask;
+  const taskKey = windowId ?? 'any';
+  const pending = focusTasks.get(taskKey);
+  if (pending) return pending;
 
   const task = (async () => {
     // Query the window's tabs unconditionally rather than filtering by URL:
@@ -63,9 +70,9 @@ function focusOrCreateRaddleTab(windowId) {
     }
   })();
 
-  focusTask = task;
+  focusTasks.set(taskKey, task);
   const clear = () => {
-    if (focusTask === task) focusTask = null;
+    if (focusTasks.get(taskKey) === task) focusTasks.delete(taskKey);
   };
   task.then(clear, clear);
   return task;
@@ -98,16 +105,16 @@ async function applyReminder(settings) {
 }
 
 async function setReminder(enabled, time) {
-  await updateStore((data) => {
-    data.settings.reminderEnabled = Boolean(enabled);
+  const settings = await updateStore((data) => {
+    data.settings.reminderEnabled = enabled;
     if (isValidReminderTime(time)) data.settings.reminderTime = time;
+    return { ...data.settings };
   });
-  const settings = (await getStore()).settings;
   await applyReminder(settings);
 }
 
 async function recordHintClick(key) {
-  if (typeof key !== 'string' || !key || key.length > 200) return;
+  if (typeof key !== 'string' || !key || key.length > 200 || UNSAFE_KEYS.has(key)) return;
   await updateStore((data) => {
     if (data.settings.trackHints === false) return;
     const record = data.puzzles[key] ?? (data.puzzles[key] = {});
@@ -118,24 +125,34 @@ async function recordHintClick(key) {
 
 void configurePanel();
 
-chrome.runtime.onInstalled.addListener(async () => {
-  await configurePanel();
-  await getStore(); // ensures default settings exist
-  const settings = (await getStore()).settings;
-  await applyReminder(settings);
+chrome.runtime.onInstalled.addListener(() => {
+  absorb(
+    (async () => {
+      await configurePanel();
+      const { settings } = await getStore(); // also ensures default settings exist
+      await applyReminder(settings);
+    })(),
+    'install setup failed'
+  );
 });
 
-chrome.runtime.onStartup.addListener(async () => {
-  await configurePanel();
-  const settings = (await getStore()).settings;
-  await applyReminder(settings);
+chrome.runtime.onStartup.addListener(() => {
+  absorb(
+    (async () => {
+      await configurePanel();
+      const { settings } = await getStore();
+      await applyReminder(settings);
+    })(),
+    'startup setup failed'
+  );
 });
 
 chrome.runtime.onMessage.addListener((message, sender) => {
   // Messages are extension-internal; ignore anything else defensively.
-  if (sender?.id && sender.id !== chrome.runtime.id) return false;
+  if (sender?.id !== chrome.runtime.id) return false;
 
   if (message?.type === 'RADDLE_SET_REMINDER') {
+    if (typeof message.enabled !== 'boolean') return false;
     absorb(setReminder(message.enabled, message.time), 'reminder update failed');
     return false;
   }
@@ -182,11 +199,15 @@ chrome.alarms.onAlarm.addListener((alarm) => {
       } finally {
         // A failed notification must not stop tomorrow's reminder forever.
         // Step 60s ahead so an early-firing alarm never re-schedules the same minute.
-        const settings = (await getStore()).settings;
-        if (settings.reminderEnabled) {
-          await chrome.alarms.create(REMINDER_ALARM, {
-            when: nextReminderTime(settings.reminderTime, new Date(Date.now() + 60_000))
-          });
+        try {
+          const { settings } = await getStore();
+          if (settings.reminderEnabled) {
+            await chrome.alarms.create(REMINDER_ALARM, {
+              when: nextReminderTime(settings.reminderTime, new Date(Date.now() + 60_000))
+            });
+          }
+        } catch (error) {
+          console.warn('[Raddle Companion] re-arming the reminder failed', error);
         }
       }
     })(),
