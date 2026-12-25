@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS = Object.freeze({
   streakAlertsEnabled: false,
   lengthFilterEnabled: true,
   clueExplanationsEnabled: true,
+  cluePreviewEnabled: true,
   rungNotesOpen: false,
   celebrationsEnabled: true
 });
@@ -34,10 +35,41 @@ export function normalizeText(value) {
     .trim();
 }
 
-/** Parse the answer length shown in placeholders such as "◼️◼️◼️◼️ (4)". */
+/** Parse per-word answer lengths from placeholders such as "(4)" or "(3 3)". */
+export function parseRungWordLengths(placeholder) {
+  const match = String(placeholder ?? '').match(/\((\d+(?:\s+\d+)*)\)/);
+  if (!match) return null;
+  const lengths = match[1]
+    .trim()
+    .split(/\s+/)
+    .map(Number)
+    .filter((n) => Number.isFinite(n) && n > 0);
+  return lengths.length ? lengths : null;
+}
+
+/** Parse the total answer length shown in placeholders such as "◼️◼️◼️◼️ (4)" or "(3 3)". */
 export function parseRungLength(placeholder) {
-  const match = String(placeholder ?? '').match(/\((\d+)\)/);
-  return match ? Number(match[1]) : null;
+  const lengths = parseRungWordLengths(placeholder);
+  return lengths ? lengths.reduce((sum, n) => sum + n, 0) : null;
+}
+
+/** Format a rung's target letter and word counts for display in the side panel. */
+export function formatRungTarget(rung) {
+  if (!rung || typeof rung !== 'object') return null;
+  const wordLengths = Array.isArray(rung.wordLengths)
+    ? rung.wordLengths.filter((n) => Number.isFinite(n) && n > 0)
+    : [];
+  const total =
+    Number.isFinite(rung.length) && rung.length > 0
+      ? rung.length
+      : wordLengths.reduce((sum, n) => sum + n, 0);
+  if (!total) return null;
+
+  const letterLabel = `${total} ${total === 1 ? 'letter' : 'letters'}`;
+  if (wordLengths.length > 1) {
+    return `${letterLabel} (${wordLengths.length} words: ${wordLengths.join(', ')})`;
+  }
+  return `${letterLabel} (1 word)`;
 }
 
 /** Build a local YYYY-MM-DD key without UTC timezone drift. */
@@ -294,13 +326,17 @@ const LETTER_COUNT_WORDS = {
   six: 6,
   seven: 7,
   eight: 8,
-  nine: 9
+  nine: 9,
+  bigram: 2,
+  digram: 2,
+  trigram: 3
 };
 
 function parseLetterCount(token) {
   if (!token) return null;
   const normalized = token.toLowerCase();
   if (normalized in LETTER_COUNT_WORDS) return LETTER_COUNT_WORDS[normalized];
+  if (/^pair\s+of\s+letters$/.test(normalized)) return 2;
   const num = Number(normalized);
   return Number.isInteger(num) && num >= 2 ? num : null;
 }
@@ -311,8 +347,14 @@ const MULTI_LETTER_ADD_RE =
 const MULTI_LETTER_DROP_RE =
   /\b(?:drop|remove|delete|lose)\s+(?:(?:the|its)\s+)?(?:(?:first|last|middle|final|initial|leading|trailing|outer|inner|extra|other|starting|ending)\s+)?(two|three|four|five|six|seven|eight|nine|[2-9])\s+(?:(?:first|last|middle|final|initial|leading|trailing|outer|inner|extra|other|starting|ending)\s+)?letters\b/;
 
+const NGRAM_ADD_RE =
+  /\b(?:add|insert|append|prepend|put)\s+(?:(?:a|the)\s+)?(bigram|digram|trigram|pair\s+of\s+letters)\b/;
+
+const NGRAM_DROP_RE =
+  /\b(?:drop|remove|delete|lose)\s+(?:(?:a|the|its)\s+)?(?:(?:first|last|middle|final|initial|leading|trailing)\s+)?(bigram|digram|trigram|pair\s+of\s+letters)\b/;
+
 const PAIR_LETTER_DROP_RE =
-  /\b(?:drop|remove|delete|lose)\s+(?:(?:the|its)\s+)?first\s+and\s+last\s+letters?\b/;
+  /\b(?:drop|remove|delete|lose)\s+(?:(?:the|its|both)\s+)?(?:first\s+and\s+last\s+letters?|(?:outside|outer|end)\s+letters)\b/;
 
 const SINGLE_LETTER_ADD_RE =
   /\b(add|insert|append|prepend|put)\b[^.]{0,30}\bletter\b|\b(add|insert|append|prepend|put)\s+(?:(?:an?|the)\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:to|in|into|inside|onto|at|on|before|after|behind|and\s+(?!an?\s|the\s|another\s|['"“‘]?[a-z]['"”’]?\s+(?:to|in|into|inside|onto|at|on|before|after|behind)\b))(?:\b|$)|[,.]|$)/;
@@ -322,6 +364,15 @@ const SINGLE_LETTER_DROP_RE =
 
 const REPEAT_LETTER_RE =
   /\b(double|triple)\b[^.]{0,30}\bletter\b|\b(double|triple)\s+(?:(?:a|the)\s+(?:(?:first|last|middle)\s+)?)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:in|of|on|at|and\b)|[,.]|$)/;
+
+const ADD_OP_RE =
+  /\b(?:add|insert|append|prepend|put)\s+(?:(?:the|a|an|some|more|extra|new|other|additional|one|two|three|four|five|six|seven|eight|nine|[2-9])\s+){0,3}(?:letters?|vowels?|consonants?|prefix(?:es)?|suffix(?:es)?|bigrams?|digrams?|trigrams?|syllables?|words?|characters?|pair\s+of\s+letters|['"“‘][a-z]+['"”’]|[a-z](?=\s+(?:to|in|into|inside|onto|at|on|before|after|behind|and\b)|[,.]|$))/;
+
+const DROP_OP_RE =
+  /\b(?:drop|remove|delete|lose)\s+(?:(?:the|a|an|its|both|some|all|every|one|two|three|four|five|six|seven|eight|nine|[2-9]|first|last|second|third|middle|final|initial|leading|trailing|outer|outside|inner|end|extra|other|starting|ending)\s+){0,4}(?:letters?|vowels?|consonants?|prefix(?:es)?|suffix(?:es)?|bigrams?|digrams?|trigrams?|syllables?|words?|characters?|pair\s+of\s+letters|first\s+and\s+last\s+letters?|['"“‘][a-z]+['"”’]|[a-z](?=\s+(?:from|in|of|off|out|on|at|before|after|and\b)|[,.]|$))/;
+
+const REPEAT_OP_RE =
+  /\b(?:double|triple)\s+(?:(?:the|a|an|its|every|each|first|last|second|third|middle|final)\s+){0,3}(?:letters?|vowels?|consonants?|characters?|['"“‘][a-z]+['"”’]|[a-z](?=\s+(?:in|of|on|at|and\b)|[,.]|$))/;
 
 const CHANGE_LETTER_RE =
   /\b(change|alter|swap|switch|replace)\b[^.]{0,40}\bletters?\b|\b(change|swap|switch|replace)\s+(?:the\s+)?(?:['"“‘][a-z]['"”’]|[a-z])\s+(?:in|of)\s+[^.]{1,30}\s+(?:to|into|with|for)\s+(?:an?\s+)?(?:['"“‘][a-z]['"”’]|[a-z])(?=\s|[,.]|$)/;
@@ -386,6 +437,44 @@ export function explainClue(text) {
       example: 'e.g. CAT add R → CATR → CART'
     };
   }
+  if (/\b(add|append|prepend|insert|put)\b[^.]{0,30}\b(bigram|digram)\b/.test(lower)) {
+    if (/\b(front|beginning|start)\b/.test(lower)) {
+      return {
+        label: 'Bigram (2 letters)',
+        text: 'A bigram is two letters in a row. Put two new letters at the beginning of the word.',
+        example: 'e.g. AT → CHAT'
+      };
+    }
+    if (/\b(end|back)\b/.test(lower)) {
+      return {
+        label: 'Bigram (2 letters)',
+        text: 'A bigram is two letters in a row. Put two new letters at the end of the word.',
+        example: 'e.g. CA → CART'
+      };
+    }
+    return {
+      label: 'Bigram (2 letters)',
+      text: 'A bigram is two letters in a row. Add two new letters to the word.',
+      example: 'e.g. AT → CHAT'
+    };
+  }
+  if (/\b(add|append|prepend|insert|put)\b[^.]{0,30}\btrigram\b/.test(lower)) {
+    return {
+      label: 'Trigram (3 letters)',
+      text: 'A trigram is three letters in a row. Add three new letters to the word.',
+      example: 'e.g. AT → SPLAT'
+    };
+  }
+  if (
+    MULTI_LETTER_ADD_RE.test(lower) ||
+    /\b(add|append|prepend|insert|put)\b[^.]{0,20}\bpair\s+of\s+letters\b/.test(lower)
+  ) {
+    return {
+      label: 'Add multiple letters',
+      text: 'Add that many new letters to the word. The word gets longer by that count.',
+      example: 'e.g. AT + 2 → CHAT'
+    };
+  }
   if (/\binsert a letter\b/.test(lower)) {
     return {
       label: 'Insert a letter',
@@ -398,6 +487,27 @@ export function explainClue(text) {
       label: 'Drop then anagram',
       text: 'Remove a letter, then rearrange the letters that are left.',
       example: 'e.g. ABCD drop B → ACD → CAD'
+    };
+  }
+  if (/\b(drop|remove|delete|lose)\b[^.]{0,60}\breverse\b/.test(lower) && !SOUND_CLUE_RE.test(lower)) {
+    return {
+      label: 'Drop & reverse',
+      text: 'Remove the letter, then read the remaining letters backwards. The word gets shorter.',
+      example: 'e.g. TRAM drop M → TRA → ART'
+    };
+  }
+  if (PAIR_LETTER_DROP_RE.test(lower) && !SOUND_CLUE_RE.test(lower)) {
+    return {
+      label: 'Drop two letters',
+      text: 'Remove both the first and last letters from the word. The word gets two letters shorter.',
+      example: 'e.g. NAME → AM'
+    };
+  }
+  if (SINGLE_LETTER_DROP_RE.test(lower) && !SOUND_CLUE_RE.test(lower)) {
+    return {
+      label: 'Drop a letter',
+      text: 'Remove one letter from the word. The word gets one letter shorter.',
+      example: 'e.g. CART → CAR'
     };
   }
   if (/\banagram\b/.test(lower)) {
@@ -465,9 +575,19 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
     return { fits: null, reason: null };
   }
 
-  const hasAdd = /\b(add|insert|append|prepend|put)\b/.test(clueForMatch);
-  const hasDrop = /\b(drop|remove|delete|lose)\b/.test(clueForMatch);
-  const hasRepeat = /\b(double|triple)\b/.test(clueForMatch);
+  const hasAdd =
+    MULTI_LETTER_ADD_RE.test(clueForMatch) ||
+    NGRAM_ADD_RE.test(clueForMatch) ||
+    SINGLE_LETTER_ADD_RE.test(clueForMatch) ||
+    ADD_OP_RE.test(clueForMatch);
+  const hasDrop =
+    PAIR_LETTER_DROP_RE.test(clueForMatch) ||
+    MULTI_LETTER_DROP_RE.test(clueForMatch) ||
+    NGRAM_DROP_RE.test(clueForMatch) ||
+    SINGLE_LETTER_DROP_RE.test(clueForMatch) ||
+    DROP_OP_RE.test(clueForMatch);
+  const hasRepeat =
+    REPEAT_LETTER_RE.test(clueForMatch) || REPEAT_OP_RE.test(clueForMatch);
   const lengthChangingOps = Number(hasAdd) + Number(hasDrop) + Number(hasRepeat);
 
   // Never guess when multiple length-changing operations appear together.
@@ -490,7 +610,9 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
       return { fits: null, reason: null };
     }
     delta = 0;
-  } else if ((multiAddMatch = clueForMatch.match(MULTI_LETTER_ADD_RE))) {
+  } else if (
+    (multiAddMatch = clueForMatch.match(MULTI_LETTER_ADD_RE) ?? clueForMatch.match(NGRAM_ADD_RE))
+  ) {
     delta = parseLetterCount(multiAddMatch[1]);
   } else if (SINGLE_LETTER_ADD_RE.test(clueForMatch)) {
     delta = 1;
@@ -498,7 +620,9 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
     delta = /\btriple\b/.test(clueForMatch) ? 2 : 1;
   } else if (PAIR_LETTER_DROP_RE.test(clueForMatch)) {
     delta = -2;
-  } else if ((multiDropMatch = clueForMatch.match(MULTI_LETTER_DROP_RE))) {
+  } else if (
+    (multiDropMatch = clueForMatch.match(MULTI_LETTER_DROP_RE) ?? clueForMatch.match(NGRAM_DROP_RE))
+  ) {
     const count = parseLetterCount(multiDropMatch[1]);
     delta = count === null ? null : -count;
   } else if (SINGLE_LETTER_DROP_RE.test(clueForMatch)) {
@@ -523,6 +647,588 @@ export function analyzeClueLength(clueText, currentWord, targetLength) {
     return { fits: false, reason: 'fewer than 1 letter' };
   }
   return { fits: expected === targetLength, reason: `${expected} ${expected === 1 ? 'letter' : 'letters'}` };
+}
+
+const ORDINAL_POSITIONS = {
+  first: 1,
+  '1st': 1,
+  second: 2,
+  '2nd': 2,
+  third: 3,
+  '3rd': 3,
+  fourth: 4,
+  '4th': 4,
+  fifth: 5,
+  '5th': 5,
+  sixth: 6,
+  '6th': 6,
+  seventh: 7,
+  '7th': 7,
+  eighth: 8,
+  '8th': 8,
+  ninth: 9,
+  '9th': 9,
+  tenth: 10,
+  '10th': 10
+};
+
+const SHIFT_COUNT_WORDS = {
+  one: 1,
+  '1': 1,
+  two: 2,
+  '2': 2,
+  three: 3,
+  '3': 3,
+  four: 4,
+  '4': 4,
+  five: 5,
+  '5': 5,
+  six: 6,
+  '6': 6,
+  seven: 7,
+  '7': 7,
+  eight: 8,
+  '8': 8,
+  nine: 9,
+  '9': 9
+};
+
+const AMBIGUOUS_AN_WORDS = new Set(['LED', 'MIT', 'SAT', 'SEC', 'SOS', 'LAPD', 'NAACP', 'SEIU']);
+
+function parseOrdinalPosition(token) {
+  if (!token) return null;
+  return ORDINAL_POSITIONS[token.toLowerCase()] ?? null;
+}
+
+function formatOrdinal(n) {
+  if (n === 1) return '1st';
+  if (n === 2) return '2nd';
+  if (n === 3) return '3rd';
+  return `${n}th`;
+}
+
+function buildClueForMatch(clueText, currentWord, clueKey) {
+  if (typeof clueKey === 'string' && clueKey.includes('^')) {
+    return normalizeText(clueKey).toLowerCase();
+  }
+  const clue = normalizeText(clueText).toLowerCase();
+  const source = normalizeText(currentWord);
+  const sourceLength = [...source].filter((char) => !/\s/.test(char)).length;
+  return sourceLength >= 2
+    ? clue.replace(new RegExp(`\\b${escapeRegExp(source.toLowerCase())}\\b`, 'g'), '^')
+    : clue;
+}
+
+function getCountedOps(clueForMatch) {
+  const hasAdd =
+    MULTI_LETTER_ADD_RE.test(clueForMatch) ||
+    NGRAM_ADD_RE.test(clueForMatch) ||
+    SINGLE_LETTER_ADD_RE.test(clueForMatch) ||
+    ADD_OP_RE.test(clueForMatch);
+  const hasDrop =
+    PAIR_LETTER_DROP_RE.test(clueForMatch) ||
+    MULTI_LETTER_DROP_RE.test(clueForMatch) ||
+    NGRAM_DROP_RE.test(clueForMatch) ||
+    SINGLE_LETTER_DROP_RE.test(clueForMatch) ||
+    DROP_OP_RE.test(clueForMatch);
+  const hasRepeat = REPEAT_LETTER_RE.test(clueForMatch) || REPEAT_OP_RE.test(clueForMatch);
+  return { hasAdd, hasDrop, hasRepeat, lengthChangingOps: Number(hasAdd) + Number(hasDrop) + Number(hasRepeat) };
+}
+
+function resolvePositionedIndex(spec, length) {
+  const token = spec.toLowerCase();
+  if (token === 'first' || token === '1st') return length >= 1 ? 0 : -1;
+  if (token === 'last' || token === 'final') return length >= 1 ? length - 1 : -1;
+  if (token === 'middle') {
+    if (length < 3 || length % 2 === 0) return -1;
+    return Math.floor(length / 2);
+  }
+  const pos = parseOrdinalPosition(token);
+  if (pos === null || pos > length) return -1;
+  return pos - 1;
+}
+
+function shiftLetters(word, delta) {
+  return [...word]
+    .map((ch) => {
+      const code = ch.charCodeAt(0) - 65;
+      const next = ((code + delta) % 26 + 26) % 26;
+      return String.fromCharCode(65 + next);
+    })
+    .join('');
+}
+
+/**
+ * Smarter conservative clue elimination using length, named letters,
+ * ordinal bounds, middle-letter parity, and unambiguous a/an articles.
+ * Returns { fits: true | false | null, reason: string | null, kind: 'length' | 'letter' | 'parity' | 'article' | null }.
+ */
+export function analyzeClueFit(clueText, currentWord, targetLength, clueKey = null) {
+  const source = normalizeText(currentWord);
+  if (!clueText || !source) {
+    return { fits: null, reason: null, kind: null };
+  }
+
+  const lengthVerdict = Number.isFinite(targetLength)
+    ? analyzeClueLength(clueText, currentWord, targetLength)
+    : { fits: null, reason: null };
+
+  if (lengthVerdict.fits === false) {
+    return { fits: false, reason: lengthVerdict.reason, kind: 'length' };
+  }
+
+  const sourceLength = [...source].filter((char) => !/\s/.test(char)).length;
+  const sourceLetters = source.toUpperCase().replace(/[^A-Z]/g, '');
+  const clueForMatch = buildClueForMatch(clueText, currentWord, clueKey);
+
+  // 1. Unambiguous a / an article mismatch right before the placeholder.
+  if (typeof clueKey === 'string' && clueKey.includes('^')) {
+    const rawFirstToken = source.split(/\s+/)[0] ?? '';
+    if (!/\d/.test(rawFirstToken)) {
+      const firstWord = rawFirstToken.toUpperCase().replace(/[^A-Z]/g, '');
+      const hasAn = /(?:(?:^|["'“‘(])An|(?<![/'“‘(-])\ban)\s+\^/.test(clueKey);
+      const hasA = /(?:(?:^|["'“‘(])A|(?<![/'“‘(-])\ba)\s+\^(?!\s*\/)/.test(clueKey);
+
+      if (
+        hasAn &&
+        firstWord.length >= 3 &&
+        (/^[BCDGJKPQTVWZ]/.test(firstWord) ||
+          (/^(?:[FLMNRS]|FL|FR|SC|SH|SK|SL|SM|SN|SP|ST|SW)[AEIOU]/.test(firstWord) &&
+            !AMBIGUOUS_AN_WORDS.has(firstWord)))
+      ) {
+        return { fits: false, reason: `“an” doesn't fit ${source}`, kind: 'article' };
+      }
+
+      if (
+        hasA &&
+        firstWord.length >= 2 &&
+        (/^[AI]/.test(firstWord) || /^E(?![UW])/.test(firstWord) || /^O(?!N[CE]\b|UI)/.test(firstWord))
+      ) {
+        return { fits: false, reason: `“a” doesn't fit ${source}`, kind: 'article' };
+      }
+    }
+  }
+
+  if (!SOUND_CLUE_RE.test(clueForMatch)) {
+    // 2. Middle-letter parity check.
+    if (
+      /\b(?:drop|remove|delete|lose|change|alter|swap|switch|replace|double|triple|move)\s+(?:the|its)\s+middle\s+letter\b/.test(
+        clueForMatch
+      ) &&
+      (sourceLength < 3 || sourceLength % 2 === 0)
+    ) {
+      return {
+        fits: false,
+        reason: `${source} (${sourceLength} letters) has no single middle letter`,
+        kind: 'parity'
+      };
+    }
+
+    // 3. Ordinal out-of-bounds check.
+    const ordinalMatch = clueForMatch.match(
+      /\b(?:drop|remove|delete|lose|change|alter|swap|switch|replace|double|triple|move)\s+(?:the|its)\s+(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|[4-9]th|10th)\s+letter\b/
+    );
+    if (ordinalMatch) {
+      const pos = parseOrdinalPosition(ordinalMatch[1]);
+      if (pos !== null && pos > sourceLength) {
+        return {
+          fits: false,
+          reason: `${source} has only ${sourceLength} ${sourceLength === 1 ? 'letter' : 'letters'}`,
+          kind: 'letter'
+        };
+      }
+    }
+
+    // 4. Missing named letter check (ASCII single/multi-word sources only).
+    if (sourceLetters.length === sourceLength) {
+      const requiredLetters = [];
+      const dropNamed = clueForMatch.match(
+        /\b(?:drop|remove|delete|lose)\s+(?:(?:a|an|the|one|both|all|every)\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:from|in|of|off|out|and\b)|[,.]|$)/
+      );
+      if (dropNamed) requiredLetters.push(dropNamed[1] ?? dropNamed[2]);
+
+      const repeatNamed = clueForMatch.match(
+        /\b(?:double|triple)\s+(?:(?:a|an|the)\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:in|of|on|at|and\b)|[,.]|$)/
+      );
+      if (repeatNamed) requiredLetters.push(repeatNamed[1] ?? repeatNamed[2]);
+
+      const changeNamed = clueForMatch.match(
+        /\b(?:change|alter|swap|switch|replace)\s+(?:the\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))\s+(?:in|of)\s+\^/
+      );
+      if (changeNamed) requiredLetters.push(changeNamed[1] ?? changeNamed[2]);
+
+      const swapPair = clueForMatch.match(
+        /\bswap\s+(?:the\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))\s+and\s+(?:the\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))\s+(?:in|of)\s+\^/
+      );
+      if (swapPair) {
+        requiredLetters.push(swapPair[1] ?? swapPair[2], swapPair[3] ?? swapPair[4]);
+      }
+
+      const moveNamed = clueForMatch.match(
+        /\bmove\s+(?:the\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))\s+(?:in|of|from)\s+\^/
+      );
+      if (moveNamed) requiredLetters.push(moveNamed[1] ?? moveNamed[2]);
+
+      for (const rawChar of requiredLetters) {
+        if (!rawChar) continue;
+        const ch = rawChar.toUpperCase();
+        if (!sourceLetters.includes(ch)) {
+          return { fits: false, reason: `${source} has no ${ch}`, kind: 'letter' };
+        }
+      }
+    }
+  }
+
+  if (lengthVerdict.fits !== null) {
+    return { fits: lengthVerdict.fits, reason: lengthVerdict.reason, kind: 'length' };
+  }
+  return { fits: null, reason: null, kind: null };
+}
+
+const HAS_REVERSE_RE =
+  /^\s*reverse\b(?!\s+of\b)|\breverse\s+(?:\^|(?:the\s+)?letters)\b|\b(?:and|then)\s+reverse(?:\s+it)?\b|,\s*reverse\b(?!\s+of\b)/;
+
+/**
+ * Preview deterministic mechanical letter transformations from clue wording.
+ * Never reads or guesses answers; returns { result, note } or null when ambiguous.
+ */
+export function previewClueTransform(clueText, currentWord, clueKey = null) {
+  const source = normalizeText(currentWord);
+  if (!source || /\s/.test(source) || !/^[A-Za-z]+$/.test(source)) return null;
+
+  const upper = source.toUpperCase();
+  const clueForMatch = buildClueForMatch(clueText, currentWord, clueKey);
+  if (SOUND_CLUE_RE.test(clueForMatch)) return null;
+
+  const { lengthChangingOps } = getCountedOps(clueForMatch);
+  if (lengthChangingOps > 1) return null;
+
+  const hasAnagram = /\banagram\b|\b(rearrange|reorder)\b/.test(clueForMatch);
+  const hasReverse = HAS_REVERSE_RE.test(clueForMatch);
+  if (hasAnagram && hasReverse) return null;
+
+  let working = null;
+  let note = null;
+  let alreadyReversed = false;
+  let isPureAnagram = false;
+
+  // 1. Alphabet shift.
+  const shiftMatch = clueForMatch.match(
+    /\b(?:shift|move|advance)\b[^.]{0,40}\balphabet\b/
+  );
+  if (shiftMatch && lengthChangingOps === 0) {
+    const dir = /\b(back|backward|backwards|left|earlier|down|previous)\b/.test(clueForMatch)
+      ? -1
+      : /\b(forward|forwards|right|later|up|ahead|next)\b/.test(clueForMatch)
+        ? 1
+        : 0;
+    const countToken = clueForMatch.match(
+      /\b(one|two|three|four|five|six|seven|eight|nine|[1-9])\s+(?:spaces?|places?|letters?|steps?|spots?)\b/
+    )?.[1];
+    const count = countToken ? SHIFT_COUNT_WORDS[countToken] : null;
+    if (dir !== 0 && count) {
+      working = shiftLetters(upper, dir * count);
+      note = `shift ${dir > 0 ? '+' : '-'}${count}`;
+    }
+  }
+
+  // 2. Move first letter to end / last letter to front.
+  if (working === null && lengthChangingOps === 0) {
+    if (/\bmove\s+(?:the\s+|its\s+)?first\s+letter\b[^.]{0,30}\b(?:to\s+the\s+end|to\s+the\s+back|end)\b/.test(clueForMatch)) {
+      working = upper.slice(1) + upper[0];
+      note = 'move first letter to end';
+    } else if (
+      /\bmove\s+(?:the\s+|its\s+)?(?:last|final)\s+letter\b[^.]{0,30}\b(?:to\s+the\s+(?:front|beginning|start)|front|beginning|start)\b/.test(
+        clueForMatch
+      )
+    ) {
+      working = upper[upper.length - 1] + upper.slice(0, -1);
+      note = 'move last letter to front';
+    }
+  }
+
+  // 3. Change positioned or unique named letter to a named letter.
+  if (working === null && lengthChangingOps === 0) {
+    const changePosMatch = clueForMatch.match(
+      /\b(?:change|alter|swap|switch|replace)\s+(?:the\s+|its\s+)(first|last|final|middle|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|[4-9]th|10th)\s+letter\b[^.]{0,30}\b(?:to|into|with|for)\s+(?:(?:an?|the)\s+)?(?:['"“‘]([a-z])['"”’]|([a-z])(?=\s+(?:and|then|to|in|for|or)\b|[,.]|$))/
+    );
+    const changeNamedMatch =
+      !changePosMatch &&
+      clueForMatch.match(
+        /\b(?:change|alter|swap|switch|replace)\s+(?:the\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))\s+(?:in|of)\s+\^[^.]{0,20}\b(?:to|into|with|for)\s+(?:(?:an?|the)\s+)?(?:['"“‘]([a-z])['"”’]|([a-z])(?=\s+(?:and|then|to|in|for|or)\b|[,.]|$))/
+      );
+    if (changePosMatch) {
+      const idx = resolvePositionedIndex(changePosMatch[1], upper.length);
+      const replacement = (changePosMatch[2] ?? changePosMatch[3])?.toUpperCase();
+      if (idx >= 0 && replacement) {
+        const oldChar = upper[idx];
+        working = upper.slice(0, idx) + replacement + upper.slice(idx + 1);
+        const label =
+          changePosMatch[1] === 'middle'
+            ? 'middle'
+            : changePosMatch[1] === 'last' || changePosMatch[1] === 'final'
+              ? 'last'
+              : formatOrdinal(idx + 1);
+        note = `change ${label} letter ${oldChar}→${replacement}`;
+      }
+    } else if (changeNamedMatch) {
+      const target = (changeNamedMatch[1] ?? changeNamedMatch[2])?.toUpperCase();
+      const replacement = (changeNamedMatch[3] ?? changeNamedMatch[4])?.toUpperCase();
+      if (target && replacement) {
+        const occurrences = [...upper].filter((c) => c === target).length;
+        if (occurrences === 1 || (occurrences > 1 && hasAnagram)) {
+          const idx = upper.indexOf(target);
+          working = upper.slice(0, idx) + replacement + upper.slice(idx + 1);
+          note = `change ${target}→${replacement}`;
+        }
+      }
+    }
+  }
+
+  // 4. Drop transformations.
+  if (working === null) {
+    if (PAIR_LETTER_DROP_RE.test(clueForMatch) && upper.length > 2) {
+      working = upper.slice(1, -1);
+      note = 'drop first & last';
+    } else {
+      const dropFirstN = clueForMatch.match(
+        /\b(?:drop|remove|delete|lose)\s+(?:the\s+|its\s+)?(?:first|initial|leading|starting)\s+(two|three|four|five|six|seven|eight|nine|[2-9])\s+letters\b/
+      );
+      const dropLastN = clueForMatch.match(
+        /\b(?:drop|remove|delete|lose)\s+(?:the\s+|its\s+)?(?:last|final|trailing|ending)\s+(two|three|four|five|six|seven|eight|nine|[2-9])\s+letters\b/
+      );
+      const dropPos = clueForMatch.match(
+        /\b(?:drop|remove|delete|lose)\s+(?:the\s+|its\s+)(first|last|final|middle|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|[4-9]th|10th)\s+letter\b/
+      );
+      const dropNamed = clueForMatch.match(
+        /\b(?:drop|remove|delete|lose)\s+(?:(?:a|an|the|one)\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:from|in|of|off|out|and\b)|[,.]|$)/
+      );
+      if (dropFirstN) {
+        const count = parseLetterCount(dropFirstN[1]);
+        if (count && count < upper.length) {
+          working = upper.slice(count);
+          note = `drop first ${count}`;
+        }
+      } else if (dropLastN) {
+        const count = parseLetterCount(dropLastN[1]);
+        if (count && count < upper.length) {
+          working = upper.slice(0, upper.length - count);
+          note = `drop last ${count}`;
+        }
+      } else if (dropPos) {
+        const idx = resolvePositionedIndex(dropPos[1], upper.length);
+        if (idx >= 0 && upper.length > 1) {
+          const label =
+            dropPos[1] === 'middle'
+              ? 'middle'
+              : dropPos[1] === 'last' || dropPos[1] === 'final'
+                ? 'last'
+                : formatOrdinal(idx + 1);
+          working = upper.slice(0, idx) + upper.slice(idx + 1);
+          note = `drop ${label} letter (${upper[idx]})`;
+        }
+      } else if (dropNamed) {
+        const target = (dropNamed[1] ?? dropNamed[2])?.toUpperCase();
+        if (target && upper.length > 1) {
+          const occurrences = [...upper].filter((c) => c === target).length;
+          if (occurrences === 1 || (occurrences > 1 && hasAnagram)) {
+            const idx = upper.indexOf(target);
+            working = upper.slice(0, idx) + upper.slice(idx + 1);
+            note = `drop ${target}`;
+          }
+        }
+      }
+    }
+  }
+
+  // 5. Add / prepend / append named single letter.
+  if (working === null) {
+    const addNamed = clueForMatch.match(
+      /\b(add|insert|append|prepend|put)\s+(?:(?:an?|the)\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:to|in|into|inside|onto|at|on|before|after|behind|and\b)|[,.]|$)/
+    );
+    if (addNamed) {
+      const verb = addNamed[1];
+      const ch = (addNamed[2] ?? addNamed[3])?.toUpperCase();
+      if (ch) {
+        const toFront =
+          verb === 'prepend' ||
+          /\b(?:to\s+the\s+(?:front|beginning|start)|at\s+the\s+(?:front|beginning|start)|before\s+\^)\b/.test(
+            clueForMatch
+          );
+        const toEnd =
+          verb === 'append' ||
+          /\b(?:to\s+the\s+(?:end|back)|at\s+the\s+(?:end|back)|after\s+\^|behind\s+\^)\b/.test(
+            clueForMatch
+          );
+        if (toFront && !toEnd) {
+          working = ch + upper;
+          note = `add ${ch} to front`;
+        } else if (toEnd && !toFront) {
+          working = upper + ch;
+          note = `add ${ch} to end`;
+        } else if (hasAnagram) {
+          working = upper + ch;
+          note = `add ${ch}`;
+        }
+      }
+    }
+  }
+
+  // 6. Double / triple positioned or unique named letter.
+  if (working === null) {
+    const repeatPos = clueForMatch.match(
+      /\b(double|triple)\s+(?:the\s+|its\s+)(first|last|final|middle|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|1st|2nd|3rd|[4-9]th|10th)\s+letter\b/
+    );
+    const repeatNamed =
+      !repeatPos &&
+      clueForMatch.match(
+        /\b(double|triple)\s+(?:(?:a|an|the)\s+)?(?:letter\s+)?(?:['"“‘]([a-z])['"”’]|([a-z]))(?=\s+(?:in|of|on|at|and\b)|[,.]|$)/
+      );
+    if (repeatPos) {
+      const idx = resolvePositionedIndex(repeatPos[2], upper.length);
+      const count = repeatPos[1] === 'triple' ? 3 : 2;
+      if (idx >= 0) {
+        working = upper.slice(0, idx) + upper[idx].repeat(count) + upper.slice(idx + 1);
+        note = `${repeatPos[1]} ${upper[idx]}`;
+      }
+    } else if (repeatNamed) {
+      const target = (repeatNamed[2] ?? repeatNamed[3])?.toUpperCase();
+      const count = repeatNamed[1] === 'triple' ? 3 : 2;
+      if (target) {
+        const occurrences = [...upper].filter((c) => c === target).length;
+        if (occurrences === 1 || (occurrences > 1 && hasAnagram)) {
+          const idx = upper.indexOf(target);
+          working = upper.slice(0, idx) + target.repeat(count) + upper.slice(idx + 1);
+          note = `${repeatNamed[1]} ${target}`;
+        }
+      }
+    }
+  }
+
+  // 7. Pure reverse or pure anagram.
+  if (working === null && lengthChangingOps === 0 && !CHANGE_LETTER_RE.test(clueForMatch)) {
+    if (hasReverse) {
+      working = [...upper].reverse().join('');
+      note = 'reversed';
+      alreadyReversed = true;
+    } else if (hasAnagram) {
+      working = upper;
+      note = 'anagram';
+      isPureAnagram = true;
+    }
+  }
+
+  if (working === null) return null;
+
+  if (hasReverse && !alreadyReversed) {
+    working = [...working].reverse().join('');
+    note = `${note}, then reverse`;
+  }
+  if (hasAnagram) {
+    return {
+      result: [...working].sort().join(' '),
+      note: isPureAnagram ? 'anagram letters' : `${note} (${working}), then anagram`
+    };
+  }
+  return { result: working, note };
+}
+
+/**
+ * Describe an offline anagram lookup query for a clue, reusing the same
+ * transformation matchers as analyzeClueLength / previewClueTransform.
+ * Returns null when the clue is not an anagram clue or is too open-ended.
+ */
+export function describeAnagramQuery(clueText, currentWord, clueKey = null) {
+  const source = normalizeText(currentWord);
+  if (!source || /\s/.test(source) || !/^[A-Za-z]+$/.test(source)) return null;
+
+  const upper = source.toUpperCase();
+  const clueForMatch = buildClueForMatch(clueText, currentWord, clueKey);
+  if (SOUND_CLUE_RE.test(clueForMatch)) return null;
+
+  const hasAnagram = /\banagram\b|\b(rearrange|reorder)\b/.test(clueForMatch);
+  const hasReverse = HAS_REVERSE_RE.test(clueForMatch);
+  if (!hasAnagram || hasReverse) return null;
+
+  const { hasAdd, hasDrop, hasRepeat, lengthChangingOps } = getCountedOps(clueForMatch);
+  if (lengthChangingOps > 1) return null;
+
+  // Case 1: Deterministic transform + anagram, or pure anagram.
+  const preview = previewClueTransform(clueText, currentWord, clueKey);
+  if (preview) {
+    const pool = preview.result.replace(/\s+/g, '');
+    const isPure = preview.note === 'anagram letters';
+    return {
+      mode: 'exact',
+      pool,
+      exclude: isPure ? upper : null,
+      label: preview.note
+    };
+  }
+
+  // Case 2: Unspecified drop 1 letter + anagram.
+  if (hasDrop && SINGLE_LETTER_DROP_RE.test(clueForMatch) && upper.length >= 3) {
+    return {
+      mode: 'drop-one',
+      base: upper,
+      exclude: null,
+      label: 'drop 1 letter, then anagram'
+    };
+  }
+
+  // Case 3: Unspecified drop 2 letters / bigram + anagram.
+  const multiDropMatch =
+    clueForMatch.match(MULTI_LETTER_DROP_RE) ?? clueForMatch.match(NGRAM_DROP_RE);
+  if (
+    hasDrop &&
+    multiDropMatch &&
+    parseLetterCount(multiDropMatch[1]) === 2 &&
+    upper.length >= 4 &&
+    upper.length <= 10
+  ) {
+    return {
+      mode: 'drop-two',
+      base: upper,
+      exclude: null,
+      label: 'drop 2 letters, then anagram'
+    };
+  }
+
+  // Case 4: Unspecified add 1 letter + anagram.
+  if (hasAdd && SINGLE_LETTER_ADD_RE.test(clueForMatch)) {
+    return {
+      mode: 'add-one',
+      base: upper,
+      exclude: null,
+      label: 'add 1 letter, then anagram'
+    };
+  }
+
+  // Case 5: Unspecified change 1 letter + anagram.
+  if (
+    lengthChangingOps === 0 &&
+    CHANGE_LETTER_RE.test(clueForMatch) &&
+    (/\bone\s+letter\b/.test(clueForMatch) || !REPLACED_BY_WORD_RE.test(clueForMatch))
+  ) {
+    return {
+      mode: 'change-one',
+      base: upper,
+      exclude: upper,
+      label: 'change 1 letter, then anagram'
+    };
+  }
+
+  // Case 6: Unspecified double 1 letter + anagram.
+  if (hasRepeat && REPEAT_LETTER_RE.test(clueForMatch) && !/\btriple\b/.test(clueForMatch)) {
+    return {
+      mode: 'double-one',
+      base: upper,
+      exclude: null,
+      label: 'double 1 letter, then anagram'
+    };
+  }
+
+  return null;
 }
 
 /**

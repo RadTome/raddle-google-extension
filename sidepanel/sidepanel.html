@@ -41,8 +41,10 @@
           <h3>Clue bank</h3>
           <p class="hint">
             Mark clues as you test them: click <strong>Mark</strong> to cycle <strong>Maybe → Crossed out → Used</strong>.
-            <strong>Filter by length</strong> flags clues as <strong>NOT THIS ONE</strong> when the wording can't produce the selected rung's length, and <strong>COULD BE IT</strong> when it can — no answers are used.
+            <strong>Filter by length</strong> flags clues as <strong>NOT THIS ONE</strong> when the wording can't produce the selected rung's length (or needs missing letters, a middle letter on an even-length word, or a mismatched <em>a/an</em> article), and <strong>COULD BE IT</strong> when the length matches — no answers are used.
             <strong>Explain clues</strong> adds a short plain-English note and example for phrasings like “/d/ sound” or “change one letter”.
+            <strong>Preview letters</strong> shows the resulting letters for mechanical transformations (drops, shifts, reversals, anagram pools).
+            Anagram clues also include a <strong>Show anagrams</strong> button that lists matching real English words offline when you want a peek.
             Pending clues keep the site's order; solved ones move below in solve order, pinned as <strong>USED</strong> with their answer.
             When a site hint reveals the right clue, it's highlighted as <strong>HINT: THIS ONE</strong> and the length flags keep working — the site blanks the other clues' words, so the panel remembers them.
           </p>
@@ -130,13 +132,14 @@
 
   <div id="celebration" class="celebration hidden" role="dialog" aria-modal="true" aria-label="Quest complete">
     <div class="celebration-photo" aria-hidden="true">
-      <img src="../public/images/hero-stage.webp" alt="" loading="eager" fetchpriority="high" />
-      <img class="celebration-photo-accent" src="../public/images/fireworks.webp" alt="" loading="eager" />
+      <img src="../public/images/celebration-backdrop.jpg" alt="" loading="eager" fetchpriority="high" />
     </div>
     <div class="celebration-rays"></div>
-    <div id="celebration-confetti" class="celebration-confetti"></div>
+    <canvas id="celebration-canvas" class="celebration-canvas" aria-hidden="true"></canvas>
     <div class="celebration-card">
-      <div class="celebration-icon">🏆</div>
+      <div class="celebration-icon">
+        <img src="../public/images/celebration-trophy.jpg" alt="Victory trophy" />
+      </div>
       <div class="celebration-kicker">QUEST COMPLETE</div>
       <h2 id="celebration-title">Victory!</h2>
       <p id="celebration-subtitle">Every rung conquered.</p>

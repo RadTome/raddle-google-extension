@@ -12,9 +12,20 @@
       .trim();
   }
 
+  function parseRungWordLengths(placeholder) {
+    const match = String(placeholder ?? '').match(/\((\d+(?:\s+\d+)*)\)/);
+    if (!match) return null;
+    const lengths = match[1]
+      .trim()
+      .split(/\s+/)
+      .map(Number)
+      .filter((n) => Number.isFinite(n) && n > 0);
+    return lengths.length ? lengths : null;
+  }
+
   function parseRungLength(placeholder) {
-    const match = String(placeholder ?? '').match(/\((\d+)\)/);
-    return match ? Number(match[1]) : null;
+    const lengths = parseRungWordLengths(placeholder);
+    return lengths ? lengths.reduce((sum, n) => sum + n, 0) : null;
   }
 
   function dateKeyFromParts(year, month, day) {
@@ -130,11 +141,14 @@
       // The active rung keeps its length in a badge instead of the input placeholder.
       const lengthBadge = [...node.querySelectorAll('span')]
         .map((span) => span.textContent ?? '')
-        .find((text) => /\((\d+)\)/.test(text));
+        .find((text) => /\((\d+(?:\s+\d+)*)\)/.test(text));
+      const wordLengths = isAnchor
+        ? null
+        : parseRungWordLengths(input?.getAttribute('placeholder')) ??
+          parseRungWordLengths(lengthBadge);
       const length = isAnchor
         ? letterCount(staticText)
-        : parseRungLength(input?.getAttribute('placeholder')) ??
-          parseRungLength(lengthBadge) ??
+        : (wordLengths ? wordLengths.reduce((sum, n) => sum + n, 0) : null) ??
           letterCount(staticText);
       const active =
         node.getAttribute('data-active') === 'true' ||
@@ -143,6 +157,7 @@
       return {
         index,
         length,
+        wordLengths: wordLengths ?? (length ? [length] : null),
         displayText: staticText || null,
         typed: input?.value ?? '',
         active,

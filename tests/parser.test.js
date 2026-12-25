@@ -312,3 +312,29 @@ test('parser date normalization stays in sync with shared/helpers.js', () => {
     assert.equal(state.date, parsePuzzleDate(url, header), `${url} | ${header}`);
   }
 });
+
+test('parse reads multi-word rung lengths such as (3 3)', () => {
+  const doc = new Document();
+  const step0 = element(doc, 'div', { id: 'ladder-step-0' }, element(doc, 'div', { class: 'py-3' }, 'SEA'));
+  const step1 = element(
+    doc,
+    'div',
+    { id: 'ladder-step-1', 'data-active': 'true' },
+    element(doc, 'span', {}, '(3 3)'),
+    element(doc, 'input', { type: 'text', placeholder: '' })
+  );
+  const step2 = element(
+    doc,
+    'div',
+    { id: 'ladder-step-2' },
+    element(doc, 'input', { type: 'text', placeholder: '◼️◼️◼️ ◼️◼️◼️ (4 2)' })
+  );
+  const step3 = element(doc, 'div', { id: 'ladder-step-3' }, element(doc, 'div', { class: 'py-3' }, 'SALT'));
+  doc.body.appendChild(element(doc, 'div', { id: 'game-area' }, step0, step1, step2, step3));
+
+  const state = plain(parser.parse(doc, 'https://raddle.quest/'));
+  assert.equal(state.rungs[1].length, 6);
+  assert.deepEqual(state.rungs[1].wordLengths, [3, 3]);
+  assert.equal(state.rungs[2].length, 6);
+  assert.deepEqual(state.rungs[2].wordLengths, [4, 2]);
+});

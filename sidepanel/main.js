@@ -2,14 +2,17 @@ import {
   CLUE_STATUS_ORDER,
   RADDLE_ORIGIN,
   STORAGE_KEY,
-  analyzeClueLength,
+  analyzeClueFit,
   computeStats,
+  describeAnagramQuery,
   explainClue,
   findRevealedClueKey,
   formatDuration,
+  formatRungTarget,
   isRecord,
   isValidPuzzleState,
   pickRaddleTab,
+  previewClueTransform,
   primaryTabLabel,
   puzzleUrl,
   reconcileClues,
@@ -17,6 +20,7 @@ import {
   sortCluesForDisplay,
   todayKey
 } from '../shared/helpers.js';
+import { buildAnagramIndex, findAnagrams } from '../shared/anagrams.js';
 import { clearStore, getStore, updateStore } from '../shared/store.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -25,7 +29,32 @@ let currentState = null;
 let lastRecord = null;
 let archiveThemes = null;
 let archivePromise = null;
+let anagramIndex = null;
+let anagramIndexPromise = null;
+let anagramIndexError = null;
+const expandedAnagrams = new Set();
 let trackedTabId = null;
+
+async function loadAnagramIndex() {
+  if (anagramIndex) return anagramIndex;
+  if (anagramIndexPromise) return anagramIndexPromise;
+  anagramIndexError = null;
+  anagramIndexPromise = (async () => {
+    try {
+      const url = chrome.runtime.getURL('public/data/words.txt');
+      const res = await fetch(url);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      anagramIndex = buildAnagramIndex(await res.text());
+      return anagramIndex;
+    } catch (error) {
+      anagramIndexError = error?.message || 'Could not load word list.';
+      return null;
+    } finally {
+      anagramIndexPromise = null;
+    }
+  })();
+  return anagramIndexPromise;
+}
 // Every mutation/rendering task runs through one chain so renders cannot be
 // stale and quick clicks cannot interleave their store writes.
 let stateQueue = Promise.resolve();
@@ -510,6 +539,7 @@ function renderClues(record, settings = {}) {
   const summary = $('#clue-summary');
   const lengthFilterEnabled = settings.lengthFilterEnabled !== false;
   const explanationsEnabled = settings.clueExplanationsEnabled !== false;
+  const previewEnabled = settings.cluePreviewEnabled !== false;
   clear(container);
   clear(summary);
 
@@ -522,8 +552,9 @@ function renderClues(record, settings = {}) {
   const revealedKey = findRevealedClueKey(record.clues ?? {});
   const selectedRung = getMiddleRungs().find((rung) => rung.index === selectedRungIndex);
   const targetLength = selectedRung?.length ?? null;
+  const targetLabel = formatRungTarget(selectedRung);
   const counts = { candidate: 0, ruled: 0, used: 0 };
-  let ruledOutByLength = 0;
+  let ruledOut = 0;
   let possibleByLength = 0;
 
   for (const [key, clue] of entries) {
@@ -533,9 +564,9 @@ function renderClues(record, settings = {}) {
     if (status in counts) counts[status] += 1;
 
     let verdict = null;
-    if (lengthFilterEnabled && clue.pinned !== true && targetLength) {
-      verdict = analyzeClueLength(clue.text, clue.currentWord, targetLength);
-      if (verdict.fits === false) ruledOutByLength += 1;
+    if (lengthFilterEnabled && clue.pinned !== true) {
+      verdict = analyzeClueFit(clue.text, clue.currentWord, targetLength, key);
+      if (verdict.fits === false) ruledOut += 1;
       else if (verdict.fits === true) possibleByLength += 1;
     }
 
@@ -543,7 +574,10 @@ function renderClues(record, settings = {}) {
       verdict?.fits === false
         ? h('span', {
             class: 'clue-flag',
-            title: `Expected ${verdict.reason}, but this rung needs ${targetLength}`,
+            title:
+              verdict.kind === 'length'
+                ? `Expected ${verdict.reason}, but this rung needs ${targetLabel ?? targetLength}`
+                : verdict.reason,
             text: 'NOT THIS ONE'
           })
         : verdict?.fits === true
@@ -554,6 +588,10 @@ function renderClues(record, settings = {}) {
             })
           : null;
 
+    const preview =
+      previewEnabled && clue.pinned !== true && verdict?.fits !== false
+        ? previewClueTransform(clue.text, clue.currentWord, key)
+        : null;
     const help = explanationsEnabled && clue.pinned !== true ? explainClue(clue.text) : null;
     const clueMain = h(
       'div',
@@ -573,10 +611,72 @@ function renderClues(record, settings = {}) {
           : null
       )
     );
+    if (preview) {
+      clueMain.append(
+        h(
+          'div',
+          { class: 'clue-preview' },
+          h('strong', {}, 'Preview: '),
+          h('code', { text: preview.result }),
+          h('span', { text: ` (${preview.note})` })
+        )
+      );
+    }
     if (help) {
       clueMain.append(
         h('div', { class: 'clue-help' }, h('strong', {}, `${help.label}: `), help.text, ' ', h('em', {}, help.example))
       );
+    }
+
+    const anagramQuery =
+      clue.pinned !== true && verdict?.fits !== false
+        ? describeAnagramQuery(clue.text, clue.currentWord, key)
+        : null;
+    if (anagramQuery) {
+      const anagramId = `${record.key}::${key}::${clue.currentWord ?? ''}::${targetLength ?? ''}`;
+      const isExpanded = expandedAnagrams.has(anagramId);
+      const wrap = h(
+        'div',
+        { class: 'clue-anagrams' },
+        h('button', {
+          type: 'button',
+          class: 'anagram-toggle',
+          'data-anagram-id': anagramId,
+          'aria-expanded': String(isExpanded),
+          text: isExpanded ? 'Hide anagrams' : 'Show anagrams'
+        })
+      );
+      if (isExpanded) {
+        const resultsBox = h('div', { class: 'anagram-results' });
+        if (anagramIndexError) {
+          resultsBox.append(h('span', { class: 'anagram-more', text: `Word list error: ${anagramIndexError}` }));
+        } else if (!anagramIndex) {
+          resultsBox.append(h('span', { class: 'anagram-more', text: 'Loading word list…' }));
+        } else {
+          const res = findAnagrams(anagramQuery, anagramIndex, { targetLength, limit: 60 });
+          if (res.total === 0) {
+            resultsBox.append(
+              h('span', { class: 'anagram-more', text: `No English words found (${res.label}).` })
+            );
+          } else {
+            const chips = h('div', { class: 'anagram-chips' });
+            for (const word of res.words) {
+              chips.append(h('code', { class: 'anagram-word', text: word }));
+            }
+            resultsBox.append(chips);
+            if (res.total > res.words.length) {
+              resultsBox.append(
+                h('div', {
+                  class: 'anagram-more',
+                  text: `(${res.total} total; showing first ${res.words.length})`
+                })
+              );
+            }
+          }
+        }
+        wrap.append(resultsBox);
+      }
+      clueMain.append(wrap);
     }
 
     container.append(
@@ -593,16 +693,27 @@ function renderClues(record, settings = {}) {
   filterInput.checked = lengthFilterEnabled;
   const explainInput = h('input', { type: 'checkbox', id: 'explain-toggle' });
   explainInput.checked = explanationsEnabled;
+  const previewInput = h('input', { type: 'checkbox', id: 'preview-toggle' });
+  previewInput.checked = previewEnabled;
 
   summary.append(
+    selectedRung
+      ? h(
+          'div',
+          { class: 'clue-target' },
+          `Rung ${selectedRung.index} target: `,
+          h('strong', {}, targetLabel ?? '?')
+        )
+      : null,
     h('span', {}, [
       `${counts.candidate} maybe · ${counts.ruled} crossed out · ${counts.used} used`,
       possibleByLength ? ` · ${possibleByLength} could fit` : '',
-      ruledOutByLength ? ` · ${ruledOutByLength} ruled out by length` : '',
+      ruledOut ? ` · ${ruledOut} ruled out` : '',
       revealedKey ? ' · 1 clue revealed by hint' : ''
     ].join('')),
     h('label', { class: 'filter-toggle' }, filterInput, h('span', { text: 'Filter by length' })),
     h('label', { class: 'filter-toggle' }, explainInput, h('span', { text: 'Explain clues' })),
+    h('label', { class: 'filter-toggle' }, previewInput, h('span', { text: 'Preview letters' })),
     h('button', {
       type: 'button',
       text: 'Clear marks',
@@ -622,6 +733,7 @@ async function clearClueMarks() {
     }
     record.updatedAt = Date.now();
   });
+  expandedAnagrams.clear();
   await renderToday();
 }
 
@@ -677,7 +789,7 @@ function renderRungScratchpad(record) {
       h('button', {
         type: 'button',
         class: `rung-tab status-${status}${option.index === selectedRungIndex ? ' selected' : ''}`,
-        title: `Rung ${option.index} · ${option.length ?? '?'} letters · ${status}`,
+        title: `Rung ${option.index} · ${formatRungTarget(option) ?? '? letters'} · ${status}`,
         'data-rung-index': option.index,
         text: String(option.index)
       })
@@ -703,7 +815,7 @@ function renderRungScratchpad(record) {
     h(
       'div',
       { class: 'rung-current-head' },
-      h('span', {}, `Rung ${rung.index} · ${rung.length ?? '?'} letters`),
+      h('span', {}, `Rung ${rung.index} · ${formatRungTarget(rung) ?? '? letters'}`),
       h('span', { class: `rung-state status-${stateLabel}`, text: stateLabel })
     ),
     h('input', {
@@ -761,26 +873,259 @@ function updateTimer() {
 }
 
 /* ---------- victory celebration ---------- */
-const CONFETTI_COLORS = ['#fde68a', '#fbbf24', '#f472b6', '#8b5cf6', '#34d399', '#38bdf8', '#fb7185'];
+const CELEBRATION_PALETTE = [
+  '#fde68a',
+  '#fbbf24',
+  '#f472b6',
+  '#a78bfa',
+  '#34d399',
+  '#38bdf8',
+  '#fb7185',
+  '#ffffff'
+];
 
-function buildConfetti() {
-  const container = $('#celebration-confetti');
-  clear(container);
-  for (let index = 0; index < 70; index += 1) {
-    const piece = h('span', { class: 'confetti-piece' });
-    piece.style.left = `${Math.random() * 100}%`;
-    piece.style.background = CONFETTI_COLORS[index % CONFETTI_COLORS.length];
-    piece.style.animationDuration = `${2.4 + Math.random() * 2.2}s`;
-    piece.style.animationDelay = `${Math.random() * 1.2}s`;
-    piece.style.setProperty('--drift', `${Math.round((Math.random() - 0.5) * 160)}px`);
-    piece.style.setProperty('--spin', `${Math.round(360 + Math.random() * 1080)}deg`);
-    if (index % 3 === 0) {
-      piece.style.width = '7px';
-      piece.style.height = '7px';
-      piece.style.borderRadius = '50%';
-    }
-    container.append(piece);
+let celebrationRaf = null;
+let celebrationCleanup = null;
+
+function stopCelebrationCanvas() {
+  if (celebrationRaf !== null) {
+    cancelAnimationFrame(celebrationRaf);
+    celebrationRaf = null;
   }
+  if (celebrationCleanup) {
+    celebrationCleanup();
+    celebrationCleanup = null;
+  }
+  const canvas = $('#celebration-canvas');
+  const ctx = canvas?.getContext?.('2d');
+  if (ctx && canvas) ctx.clearRect(0, 0, canvas.width, canvas.height);
+}
+
+function startCelebrationCanvas() {
+  stopCelebrationCanvas();
+  const canvas = $('#celebration-canvas');
+  const ctx = canvas?.getContext?.('2d');
+  if (!canvas || !ctx) return;
+
+  let width = 0;
+  let height = 0;
+  let dpr = 1;
+
+  const resize = () => {
+    const rect = canvas.getBoundingClientRect();
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = Math.max(1, rect.width || window.innerWidth || 360);
+    height = Math.max(1, rect.height || window.innerHeight || 640);
+    canvas.width = Math.round(width * dpr);
+    canvas.height = Math.round(height * dpr);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  };
+  resize();
+
+  const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  const pickColor = () => CELEBRATION_PALETTE[Math.floor(Math.random() * CELEBRATION_PALETTE.length)];
+  const rockets = [];
+  const sparks = [];
+  const confetti = [];
+
+  const spawnConfettiCannon = (originX, baseAngle, count) => {
+    for (let i = 0; i < count; i += 1) {
+      const angle = baseAngle + (Math.random() - 0.5) * 0.72;
+      const speed = 5.5 + Math.random() * 8.5;
+      confetti.push({
+        x: originX,
+        y: height + 4,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        w: 6 + Math.random() * 5,
+        h: 9 + Math.random() * 6,
+        color: pickColor(),
+        phase: Math.random() * Math.PI * 2,
+        spin: (Math.random() - 0.5) * 0.22,
+        tilt: Math.random() * Math.PI * 2,
+        tiltSpeed: 0.08 + Math.random() * 0.14,
+        life: 1
+      });
+    }
+  };
+
+  const explodeRocket = (x, y, primary, secondary) => {
+    const outerCount = 46;
+    for (let i = 0; i < outerCount; i += 1) {
+      const angle = (Math.PI * 2 * i) / outerCount + (Math.random() - 0.5) * 0.12;
+      const speed = 2.4 + Math.random() * 4.2;
+      sparks.push({
+        x,
+        y,
+        px: x,
+        py: y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        color: i % 4 === 0 ? '#ffffff' : primary,
+        size: 1.6 + Math.random() * 1.6,
+        alpha: 1,
+        decay: 0.014 + Math.random() * 0.012,
+        twinkle: Math.random() > 0.45
+      });
+    }
+    const innerCount = 22;
+    for (let i = 0; i < innerCount; i += 1) {
+      const angle = (Math.PI * 2 * i) / innerCount + Math.random() * 0.2;
+      const speed = 1.0 + Math.random() * 1.8;
+      sparks.push({
+        x,
+        y,
+        px: x,
+        py: y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        color: secondary,
+        size: 1.5 + Math.random() * 1.2,
+        alpha: 1,
+        decay: 0.018 + Math.random() * 0.012,
+        twinkle: true
+      });
+    }
+  };
+
+  const launchRocket = (targetYRatio = 0.16 + Math.random() * 0.28) => {
+    if (sparks.length > 420) return;
+    const x = width * (0.16 + Math.random() * 0.68);
+    const primary = pickColor();
+    const secondary = pickColor();
+    rockets.push({
+      x,
+      y: height + 8,
+      vx: (Math.random() - 0.5) * 1.6,
+      vy: -(7.5 + Math.random() * 3.2),
+      targetY: height * targetYRatio,
+      primary,
+      secondary,
+      trail: []
+    });
+  };
+
+  if (reducedMotion) {
+    explodeRocket(width * 0.28, height * 0.24, '#fde68a', '#f472b6');
+    explodeRocket(width * 0.72, height * 0.28, '#38bdf8', '#a78bfa');
+    for (const s of sparks) {
+      ctx.fillStyle = s.color;
+      ctx.beginPath();
+      ctx.arc(s.x + s.vx * 14, s.y + s.vy * 14, s.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    return;
+  }
+
+  // Opening salvo: dual side confetti cannons + twin firework rockets.
+  spawnConfettiCannon(width * 0.1, -Math.PI / 2.65, 42);
+  spawnConfettiCannon(width * 0.9, -Math.PI + Math.PI / 2.65, 42);
+  launchRocket(0.2);
+  setTimeout(() => celebrationActive && launchRocket(0.26), 240);
+  setTimeout(() => celebrationActive && launchRocket(0.18), 520);
+
+  let lastRocketAt = performance.now();
+  let nextRocketDelay = 850;
+
+  const tick = (now) => {
+    if (!celebrationActive) return;
+
+    ctx.clearRect(0, 0, width, height);
+
+    if (now - lastRocketAt >= nextRocketDelay) {
+      launchRocket();
+      lastRocketAt = now;
+      nextRocketDelay = 680 + Math.random() * 520;
+    }
+
+    // Rockets ascending with glowing comet trails.
+    for (let i = rockets.length - 1; i >= 0; i -= 1) {
+      const r = rockets[i];
+      r.trail.push({ x: r.x, y: r.y });
+      if (r.trail.length > 8) r.trail.shift();
+      r.x += r.vx;
+      r.y += r.vy;
+      r.vy += 0.08;
+
+      for (let t = 0; t < r.trail.length; t += 1) {
+        const pt = r.trail[t];
+        ctx.globalAlpha = ((t + 1) / r.trail.length) * 0.65;
+        ctx.fillStyle = r.primary;
+        ctx.beginPath();
+        ctx.arc(pt.x, pt.y, 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+
+      if (r.y <= r.targetY || r.vy >= -1.2) {
+        explodeRocket(r.x, r.y, r.primary, r.secondary);
+        rockets.splice(i, 1);
+      }
+    }
+
+    // Firework burst sparks with drag, gravity, and twinkle.
+    for (let i = sparks.length - 1; i >= 0; i -= 1) {
+      const s = sparks[i];
+      s.px = s.x;
+      s.py = s.y;
+      s.vx *= 0.965;
+      s.vy = s.vy * 0.965 + 0.045;
+      s.x += s.vx;
+      s.y += s.vy;
+      s.alpha -= s.decay;
+
+      if (s.alpha <= 0.02) {
+        sparks.splice(i, 1);
+        continue;
+      }
+
+      const flicker = s.twinkle && Math.random() > 0.72 ? 0.35 : 1;
+      ctx.globalAlpha = s.alpha * flicker;
+      ctx.strokeStyle = s.color;
+      ctx.lineWidth = s.size;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(s.px, s.py);
+      ctx.lineTo(s.x, s.y);
+      ctx.stroke();
+    }
+
+    // Fluttering 3D-tumbling confetti ribbons.
+    for (let i = confetti.length - 1; i >= 0; i -= 1) {
+      const c = confetti[i];
+      c.vx *= 0.985;
+      c.vy = Math.min(c.vy + 0.16, 4.2);
+      c.phase += c.spin;
+      c.tilt += c.tiltSpeed;
+      c.x += c.vx + Math.sin(c.phase) * 0.75;
+      c.y += c.vy;
+
+      if (c.y > height + 24) {
+        confetti.splice(i, 1);
+        continue;
+      }
+
+      ctx.save();
+      ctx.translate(c.x, c.y);
+      ctx.rotate(c.phase);
+      ctx.scale(1, Math.cos(c.tilt));
+      ctx.globalAlpha = 0.92;
+      ctx.fillStyle = c.color;
+      ctx.fillRect(-c.w / 2, -c.h / 2, c.w, c.h);
+      ctx.restore();
+    }
+
+    ctx.globalAlpha = 1;
+    celebrationRaf = requestAnimationFrame(tick);
+  };
+
+  window.addEventListener('resize', resize);
+  celebrationCleanup = () => window.removeEventListener('resize', resize);
+  celebrationRaf = requestAnimationFrame(tick);
 }
 
 function showCelebration(record, data) {
@@ -806,17 +1151,17 @@ function showCelebration(record, data) {
     );
   }
 
-  buildConfetti();
   overlay.classList.remove('hidden');
   celebrationActive = true;
+  startCelebrationCanvas();
   $('#celebration-continue').focus();
 }
 
 function dismissCelebration() {
   if (!celebrationActive) return;
-  $('#celebration').classList.add('hidden');
-  clear($('#celebration-confetti'));
   celebrationActive = false;
+  stopCelebrationCanvas();
+  $('#celebration').classList.add('hidden');
 }
 
 async function maybeCelebrate(state) {
@@ -1153,6 +1498,26 @@ document.querySelectorAll('.tab').forEach((button) => {
 });
 
 $('#clue-list').addEventListener('click', (event) => {
+  const anagramButton = event.target.closest('button.anagram-toggle[data-anagram-id]');
+  if (anagramButton instanceof HTMLButtonElement) {
+    const anagramId = anagramButton.dataset.anagramId;
+    if (!anagramId) return;
+    void enqueue(async () => {
+      if (expandedAnagrams.has(anagramId)) {
+        expandedAnagrams.delete(anagramId);
+        await renderToday();
+        return;
+      }
+      expandedAnagrams.add(anagramId);
+      await renderToday();
+      if (!anagramIndex) {
+        await loadAnagramIndex();
+        await renderToday();
+      }
+    });
+    return;
+  }
+
   const button = event.target.closest('button[data-clue-key]');
   if (!(button instanceof HTMLButtonElement)) return;
   const puzzleKey = button.dataset.puzzleKey;
@@ -1176,9 +1541,14 @@ $('#clue-list').addEventListener('click', (event) => {
 
 $('#clue-summary').addEventListener('change', (event) => {
   const id = event.target?.id;
-  if (id !== 'length-filter' && id !== 'explain-toggle') return;
+  if (id !== 'length-filter' && id !== 'explain-toggle' && id !== 'preview-toggle') return;
   const enabled = event.target.checked;
-  const key = id === 'length-filter' ? 'lengthFilterEnabled' : 'clueExplanationsEnabled';
+  const key =
+    id === 'length-filter'
+      ? 'lengthFilterEnabled'
+      : id === 'explain-toggle'
+        ? 'clueExplanationsEnabled'
+        : 'cluePreviewEnabled';
   void enqueue(async () => {
     await updateStore((data) => {
       data.settings[key] = enabled;

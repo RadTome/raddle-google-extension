@@ -404,6 +404,16 @@ textarea { resize: vertical; min-height: 42px; }
   font-weight: 600;
 }
 .clue-summary button { margin-left: auto; padding: 3px 8px; font-size: 10px; }
+.clue-target {
+  flex: 1 0 100%;
+  padding: 5px 8px;
+  border-radius: 7px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+}
+.clue-target strong { color: var(--brand-1); }
 
 .clue-row {
   display: flex;
@@ -423,6 +433,66 @@ textarea { resize: vertical; min-height: 42px; }
 }
 .clue-help strong { color: var(--brand-1); }
 .clue-help em { color: var(--text); }
+.clue-preview {
+  margin-top: 4px;
+  font-size: 10px;
+  line-height: 1.4;
+  color: var(--muted);
+}
+.clue-preview strong { color: var(--green); }
+.clue-preview code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface-2, rgba(128, 128, 128, 0.12));
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+.clue-anagrams {
+  margin-top: 5px;
+}
+.anagram-toggle {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+  color: var(--brand-1);
+  font-size: 10px;
+  font-weight: 700;
+  cursor: pointer;
+}
+.anagram-toggle:hover {
+  border-color: var(--brand-1);
+}
+.anagram-results {
+  margin-top: 5px;
+  padding: 6px 8px;
+  border-radius: 7px;
+  border: 1px solid var(--line);
+  background: var(--surface-2, rgba(128, 128, 128, 0.08));
+}
+.anagram-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.anagram-word {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--card, rgba(255, 255, 255, 0.06));
+  border: 1px solid var(--line);
+  color: var(--text);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+.anagram-more {
+  margin-top: 4px;
+  font-size: 10px;
+  color: var(--muted);
+}
 .clue-text.status-candidate { color: var(--yellow); }
 .clue-text.status-ruled { color: var(--red); text-decoration: line-through; opacity: 0.7; }
 .clue-text.status-used { color: var(--green); }
@@ -678,24 +748,18 @@ textarea { resize: vertical; min-height: 42px; }
   width: 100%;
   height: 100%;
   object-fit: cover;
-  object-position: center 35%;
+  object-position: center center;
+  transform-origin: center center;
+  animation: backdropBloom 14s ease-in-out infinite alternate;
 }
-.celebration-photo-accent {
-  opacity: 0.16;
-  object-position: 70% 40%;
-  mix-blend-mode: screen;
-  -webkit-mask-image: radial-gradient(ellipse at 78% 28%, #000 0%, transparent 62%);
-  mask-image: radial-gradient(ellipse at 78% 28%, #000 0%, transparent 62%);
-}
-/* Heavy dark-to-transparent wash: the stage light reads as depth, while the
-   white/gold type stays the hero. No parallax or ken-burns by design. */
+/* Subtle vignette behind the central card while letting the real fireworks photography shine. */
 .celebration-photo::after {
   content: "";
   position: absolute;
   inset: 0;
   background:
-    linear-gradient(180deg, rgba(9, 7, 24, 0.94) 0%, rgba(10, 8, 26, 0.62) 42%, rgba(5, 22, 19, 0.92) 100%),
-    radial-gradient(ellipse at 50% 42%, transparent 18%, rgba(9, 7, 24, 0.62) 100%);
+    linear-gradient(180deg, rgba(7, 6, 20, 0.18) 0%, rgba(7, 6, 20, 0.48) 48%, rgba(5, 14, 22, 0.24) 100%),
+    radial-gradient(ellipse at 50% 48%, rgba(7, 6, 20, 0.42) 0%, transparent 72%);
 }
 
 .celebration-rays {
@@ -707,22 +771,23 @@ textarea { resize: vertical; min-height: 42px; }
   top: -40%;
   background: repeating-conic-gradient(
     from 0deg,
-    rgba(255, 255, 255, 0.014) 0deg 8deg,
-    transparent 8deg 16deg
+    rgba(253, 230, 138, 0.045) 0deg 8deg,
+    transparent 8deg 16deg,
+    rgba(139, 92, 246, 0.03) 16deg 24deg,
+    transparent 24deg 32deg
   );
-  animation: raysSpin 22s linear infinite;
+  animation: raysSpin 20s linear infinite;
   pointer-events: none;
 }
 
-.celebration-confetti { position: absolute; z-index: 1; inset: 0; overflow: hidden; pointer-events: none; }
-.confetti-piece {
+.celebration-canvas {
   position: absolute;
-  top: -10%;
-  width: 8px;
-  height: 14px;
-  border-radius: 2px;
-  opacity: 0.9;
-  animation: confettiFall linear forwards;
+  z-index: 1;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  mix-blend-mode: screen;
+  pointer-events: none;
 }
 
 .celebration-card {
@@ -730,21 +795,56 @@ textarea { resize: vertical; min-height: 42px; }
   z-index: 2;
   width: 100%;
   max-width: 340px;
+  overflow: hidden;
   text-align: center;
   padding: 28px 20px 22px;
   border-radius: 20px;
-  border: 1px solid rgba(253, 230, 138, 0.65);
-  background: linear-gradient(180deg, rgba(22, 16, 42, 0.78), rgba(10, 8, 26, 0.72));
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.28);
-  -webkit-backdrop-filter: blur(8px);
-  backdrop-filter: blur(8px);
-  animation: cardPop 0.5s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.08s both;
+  border: 1px solid rgba(253, 230, 138, 0.72);
+  background: linear-gradient(180deg, rgba(22, 16, 42, 0.82), rgba(10, 8, 26, 0.78));
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.55),
+    0 0 36px rgba(251, 191, 36, 0.22),
+    inset 0 1px 0 rgba(255, 255, 255, 0.32);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  animation: cardPop 0.55s cubic-bezier(0.2, 0.9, 0.3, 1.3) 0.06s both;
+}
+.celebration-card::before {
+  content: "";
+  position: absolute;
+  inset: -40% auto -40% -60%;
+  width: 45%;
+  background: linear-gradient(105deg, transparent, rgba(255, 255, 255, 0.16), transparent);
+  transform: skewX(-18deg);
+  animation: cardSheen 3.2s ease-in-out 0.6s infinite;
+  pointer-events: none;
 }
 .celebration-icon {
-  font-size: 62px;
-  line-height: 1;
-  filter: drop-shadow(0 6px 14px rgba(245, 158, 11, 0.6));
-  animation: trophyPulse 1.8s ease-in-out infinite;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96px;
+  height: 96px;
+  margin: 0 auto;
+  filter: drop-shadow(0 6px 18px rgba(245, 158, 11, 0.75));
+  animation: trophyPulse 2.2s ease-in-out infinite;
+}
+.celebration-icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  mix-blend-mode: screen;
+  border-radius: 16px;
+}
+.celebration-icon::before {
+  content: "";
+  position: absolute;
+  inset: -14px;
+  z-index: -1;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(251, 191, 36, 0.45) 0%, transparent 70%);
+  animation: auraPulse 2s ease-in-out infinite;
 }
 .celebration-kicker {
   margin-top: 12px;
@@ -772,9 +872,13 @@ textarea { resize: vertical; min-height: 42px; }
 .celebration-stat {
   padding: 8px 4px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  border: 1px solid rgba(253, 230, 138, 0.2);
   background: rgba(255, 255, 255, 0.08);
+  animation: statPop 0.4s cubic-bezier(0.2, 0.9, 0.3, 1.2) both;
 }
+.celebration-stat:nth-child(1) { animation-delay: 0.18s; }
+.celebration-stat:nth-child(2) { animation-delay: 0.28s; }
+.celebration-stat:nth-child(3) { animation-delay: 0.38s; }
 .celebration-stat b { display: block; font-size: 16px; color: #fff; }
 .celebration-stat span {
   font-size: 9px;
@@ -801,13 +905,25 @@ textarea { resize: vertical; min-height: 42px; }
   from { opacity: 0; transform: scale(0.75) translateY(20px); }
   to { opacity: 1; transform: none; }
 }
-@keyframes trophyPulse {
-  0%, 100% { transform: scale(1) rotate(-4deg); }
-  50% { transform: scale(1.12) rotate(4deg); }
+@keyframes backdropBloom {
+  from { transform: scale(1); filter: brightness(1) saturate(1.05); }
+  to { transform: scale(1.07); filter: brightness(1.12) saturate(1.2); }
 }
-@keyframes confettiFall {
-  0% { transform: translate3d(0, -10vh, 0) rotate(0deg); }
-  100% { transform: translate3d(var(--drift, 0px), 115vh, 0) rotate(var(--spin, 720deg)); }
+@keyframes trophyPulse {
+  0%, 100% { transform: scale(1) rotate(-2deg); }
+  50% { transform: scale(1.08) rotate(2deg); }
+}
+@keyframes auraPulse {
+  0%, 100% { transform: scale(0.92); opacity: 0.65; }
+  50% { transform: scale(1.22); opacity: 1; }
+}
+@keyframes cardSheen {
+  0%, 55% { left: -60%; }
+  100% { left: 140%; }
+}
+@keyframes statPop {
+  from { opacity: 0; transform: translateY(10px) scale(0.9); }
+  to { opacity: 1; transform: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -3,17 +3,21 @@ import assert from 'node:assert/strict';
 import {
   DEFAULT_SETTINGS,
   addDays,
+  analyzeClueFit,
   analyzeClueLength,
   computeStats,
   computeStreak,
   explainClue,
   findRevealedClueKey,
   formatDuration,
+  formatRungTarget,
   getStreakStatus,
   nextReminderTime,
   parsePuzzleDate,
   parseRungLength,
+  parseRungWordLengths,
   pickRaddleTab,
+  previewClueTransform,
   primaryTabLabel,
   puzzleUrl,
   reconcileClues,
@@ -24,7 +28,18 @@ import {
 test('parseRungLength reads the number from a placeholder', () => {
   assert.equal(parseRungLength('◼️◼️◼️◼️ (4)'), 4);
   assert.equal(parseRungLength('◻️◻️◻️◻️◻️◻️◻️◻️◻️ (9)'), 9);
+  assert.equal(parseRungLength('(3 3)'), 6);
   assert.equal(parseRungLength(''), null);
+});
+
+test('parseRungWordLengths and formatRungTarget handle single and multi-word rungs', () => {
+  assert.deepEqual(parseRungWordLengths('◼️◼️◼️◼️ (4)'), [4]);
+  assert.deepEqual(parseRungWordLengths('(3 3)'), [3, 3]);
+  assert.equal(parseRungWordLengths(''), null);
+  assert.equal(formatRungTarget({ length: 4, wordLengths: [4] }), '4 letters (1 word)');
+  assert.equal(formatRungTarget({ length: 1, wordLengths: [1] }), '1 letter (1 word)');
+  assert.equal(formatRungTarget({ length: 6, wordLengths: [3, 3] }), '6 letters (2 words: 3, 3)');
+  assert.equal(formatRungTarget(null), null);
 });
 
 test('parsePuzzleDate prefers the URL and falls back to the header', () => {
@@ -111,6 +126,7 @@ test('streak alerts are opt-in by default', () => {
   assert.equal(DEFAULT_SETTINGS.streakAlertsEnabled, false);
   assert.equal(DEFAULT_SETTINGS.lengthFilterEnabled, true);
   assert.equal(DEFAULT_SETTINGS.clueExplanationsEnabled, true);
+  assert.equal(DEFAULT_SETTINGS.cluePreviewEnabled, true);
   assert.equal(DEFAULT_SETTINGS.rungNotesOpen, false);
   assert.equal(DEFAULT_SETTINGS.celebrationsEnabled, true);
 });
@@ -134,6 +150,20 @@ test('explainClue decodes sound notation and common transformations', () => {
   assert.equal(
     explainClue('Shift each letter of GLADLY back one space in the alphabet to get a preposition').label,
     'Alphabet shift'
+  );
+  assert.equal(
+    explainClue('Add a bigram (two letters) to the front of INCH to get a mean sort').label,
+    'Bigram (2 letters)'
+  );
+  assert.equal(explainClue('Add a trigram to the front of AT').label, 'Trigram (3 letters)');
+  assert.equal(explainClue('Add two letters to FISH to get a bird').label, 'Add multiple letters');
+  assert.equal(
+    explainClue('Drop the fourth letter from FLASH and reverse to get part of a football game').label,
+    'Drop & reverse'
+  );
+  assert.equal(
+    explainClue('Drop the last letter from PANT to get a piece of cookware').label,
+    'Drop a letter'
   );
   assert.equal(explainClue('A beam of LONELIEST'), null);
 });
@@ -232,6 +262,18 @@ test('analyzeClueLength rules out impossible transformations', () => {
   );
   assert.equal(changeToWordOneLonger.fits, null);
 
+  const dropOutside = analyzeClueLength(
+    'Drop the outside letters from NAME to get a pellet',
+    'NAME',
+    4
+  );
+  assert.equal(dropOutside.fits, false);
+  assert.equal(dropOutside.reason, '2 letters');
+
+  const dropOuterFits = analyzeClueLength('Remove both outer letters from NAME', 'NAME', 2);
+  assert.equal(dropOuterFits.fits, true);
+  assert.equal(dropOuterFits.reason, '2 letters');
+
   const changeToWordLonger = analyzeClueLength(
     'Change the last letter in PLEASE to an insect to become nice',
     'PLEASE',
@@ -268,6 +310,40 @@ test('analyzeClueLength rules out impossible transformations', () => {
 
   const possible = analyzeClueLength('Change one letter in BLACK to get a hurry', 'BLACK', 5);
   assert.equal(possible.fits, true);
+
+  const changeWithDefinitionVerb = analyzeClueLength(
+    'Change one letter in BLONDIE to lose all flavor',
+    'BLONDIE',
+    5
+  );
+  assert.deepEqual(changeWithDefinitionVerb, { fits: false, reason: '7 letters' });
+
+  const changeWithDefinitionVerbFits = analyzeClueLength(
+    'Change one letter in BLOND to lose all flavor',
+    'BLOND',
+    5
+  );
+  assert.deepEqual(changeWithDefinitionVerbFits, { fits: true, reason: '5 letters' });
+
+  const anagramWithDefinitionDouble = analyzeClueLength(
+    'Anagram JUST to get a double agent',
+    'JUST',
+    5
+  );
+  assert.deepEqual(anagramWithDefinitionDouble, { fits: false, reason: '4 letters' });
+
+  const dropWithDefinitionPut = analyzeClueLength(
+    'Drop the S from CATS to put it away',
+    'CATS',
+    4
+  );
+  assert.deepEqual(dropWithDefinitionPut, { fits: false, reason: '3 letters' });
+
+  const addPrefixAndAnagram = analyzeClueLength('Add a prefix to JUST and anagram', 'JUST', 4);
+  assert.deepEqual(addPrefixAndAnagram, { fits: null, reason: null });
+
+  const loseVowelAndAnagram = analyzeClueLength('Lose a vowel in JUST and anagram', 'JUST', 4);
+  assert.deepEqual(loseVowelAndAnagram, { fits: null, reason: null });
 
   const unknown = analyzeClueLength('A beam of LONELIEST', 'LONELIEST', 4);
   assert.equal(unknown.fits, null);
@@ -340,6 +416,163 @@ test('analyzeClueLength handles counted multi-letter additions and drops', () =>
   const underflow = analyzeClueLength('Drop the last three letters of AT', 'AT', 4);
   assert.equal(underflow.fits, false);
   assert.equal(underflow.reason, 'fewer than 1 letter');
+
+  const bigramFrontFits = analyzeClueLength(
+    'Add a bigram (two letters) to the front of INCH to get a mean sort',
+    'INCH',
+    6
+  );
+  assert.equal(bigramFrontFits.fits, true);
+  assert.equal(bigramFrontFits.reason, '6 letters');
+
+  const bigramFrontWrong = analyzeClueLength(
+    'Add a bigram (two letters) to the front of INCH to get a mean sort',
+    'INCH',
+    5
+  );
+  assert.equal(bigramFrontWrong.fits, false);
+  assert.equal(bigramFrontWrong.reason, '6 letters');
+
+  const bigramEnd = analyzeClueLength('Add a bigram to the end of CAT', 'CAT', 5);
+  assert.equal(bigramEnd.fits, true);
+  assert.equal(bigramEnd.reason, '5 letters');
+
+  const trigramFront = analyzeClueLength('Add a trigram to the front of AT', 'AT', 5);
+  assert.equal(trigramFront.fits, true);
+  assert.equal(trigramFront.reason, '5 letters');
+
+  const pairAdd = analyzeClueLength('Add a pair of letters to the front of INCH', 'INCH', 6);
+  assert.equal(pairAdd.fits, true);
+  assert.equal(pairAdd.reason, '6 letters');
+
+  const dropBigram = analyzeClueLength('Drop a bigram from GRINCH', 'GRINCH', 4);
+  assert.equal(dropBigram.fits, true);
+  assert.equal(dropBigram.reason, '4 letters');
+});
+
+test('analyzeClueFit catches missing letters, middle-letter parity, ordinal bounds, and a/an mismatches', () => {
+  // Missing named letter overrides a matching length.
+  assert.deepEqual(analyzeClueFit('Drop the K from NAME', 'NAME', 3), {
+    fits: false,
+    reason: 'NAME has no K',
+    kind: 'letter'
+  });
+  assert.deepEqual(analyzeClueFit('Double the T in NAME', 'NAME', 5), {
+    fits: false,
+    reason: 'NAME has no T',
+    kind: 'letter'
+  });
+  assert.deepEqual(analyzeClueFit('Change the R in NAME to a T', 'NAME', 4, 'Change the R in ^ to a T'), {
+    fits: false,
+    reason: 'NAME has no R',
+    kind: 'letter'
+  });
+  // Present named letter still fits.
+  assert.deepEqual(analyzeClueFit('Drop the S from JUST', 'JUST', 3), {
+    fits: true,
+    reason: '3 letters',
+    kind: 'length'
+  });
+  // Even-length / short "middle letter" ruled out; odd-length works.
+  assert.deepEqual(analyzeClueFit('Drop the middle letter from NAME', 'NAME', 3), {
+    fits: false,
+    reason: 'NAME (4 letters) has no single middle letter',
+    kind: 'parity'
+  });
+  assert.deepEqual(analyzeClueFit('Drop the middle letter from BLONDIE', 'BLONDIE', 6), {
+    fits: true,
+    reason: '6 letters',
+    kind: 'length'
+  });
+  // Ordinal out of bounds.
+  assert.deepEqual(analyzeClueFit('Drop the fifth letter from SEA', 'SEA', 2), {
+    fits: false,
+    reason: 'SEA has only 3 letters',
+    kind: 'letter'
+  });
+  // Unambiguous a/an mismatch.
+  assert.deepEqual(
+    analyzeClueFit(
+      'Seinfeld character who might be the nemesis of an SEA?',
+      'SEA',
+      6,
+      'Seinfeld character who might be the nemesis of an ^?'
+    ),
+    {
+      fits: false,
+      reason: "“an” doesn't fit SEA",
+      kind: 'article'
+    }
+  );
+  assert.deepEqual(
+    analyzeClueFit('It keeps a APPLE in place', 'APPLE', 4, 'It keeps a ^ in place'),
+    {
+      fits: false,
+      reason: "“a” doesn't fit APPLE",
+      kind: 'article'
+    }
+  );
+  // Safe non-false-positive article checks.
+  for (const [text, word, key] of [
+    ['Nemesis of an OLD MAN', 'OLD MAN', 'Nemesis of an ^'],
+    ['Wait an HOUR', 'HOUR', 'Wait an ^'],
+    ['Light an LED', 'LED', 'Light an ^'],
+    ['Donate to an SPCA', 'SPCA', 'Donate to an ^'],
+    ['Ride a UNICORN', 'UNICORN', 'Ride a ^'],
+    ['Roll a ONE', 'ONE', 'Roll a ^'],
+    ['Plan A APPLE', 'APPLE', 'Plan A ^'],
+    ['Insert an I into NAME', 'NAME', 'Insert an I into ^']
+  ]) {
+    const verdict = analyzeClueFit(text, word, null, key);
+    assert.notEqual(verdict.kind, 'article', `unexpected article rejection for "${text}"`);
+  }
+});
+
+test('previewClueTransform previews deterministic letter operations and skips ambiguous ones', () => {
+  assert.equal(
+    previewClueTransform('Drop the last two letters from BLONDIE to get a hair color', 'BLONDIE')?.result,
+    'BLOND'
+  );
+  assert.equal(
+    previewClueTransform(
+      'Drop the first two letters from BLONDIE then reverse to get what you are made from',
+      'BLONDIE'
+    )?.result,
+    'EIDNO'
+  );
+  assert.equal(
+    previewClueTransform(
+      'Change the first letter of NAME to a T and anagram to get some folks working together',
+      'NAME',
+      'Change the first letter of ^ to a T and anagram to get some folks working together'
+    )?.result,
+    'A E M T'
+  );
+  assert.equal(
+    previewClueTransform('Add an I to STYX and anagram to get a number', 'STYX')?.result,
+    'I S T X Y'
+  );
+  assert.equal(
+    previewClueTransform('Shift each letter of BCPVU back one space in the alphabet', 'BCPVU')?.result,
+    'ABOUT'
+  );
+  assert.equal(previewClueTransform('Reverse DEVIL to have existed', 'DEVIL')?.result, 'LIVED');
+  assert.equal(previewClueTransform('Move the first letter of SEA to the end', 'SEA')?.result, 'EAS');
+  assert.equal(
+    previewClueTransform('Drop the outside letters from NAME to get a pellet', 'NAME')?.result,
+    'AM'
+  );
+  assert.equal(
+    previewClueTransform('Drop the third letter from MAVEN and anagram', 'MAVEN')?.result,
+    'A E M N'
+  );
+
+  // Ambiguous / non-deterministic clues return null.
+  assert.equal(previewClueTransform('Drop a bigram (two letters) from BLONDIE', 'BLONDIE'), null);
+  assert.equal(previewClueTransform('Insert an I into RAN', 'RAN'), null);
+  assert.equal(previewClueTransform('Change one letter in BLOND to lose all flavor', 'BLOND'), null);
+  assert.equal(previewClueTransform('Append a /d/ sound to RAY', 'RAY'), null);
+  assert.equal(previewClueTransform('Reverse OLD MAN', 'OLD MAN'), null);
 });
 
 test('getStreakStatus reports an at-risk streak before today is solved', () => {
