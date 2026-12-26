@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { buildAnagramIndex, findAnagrams, sortLetters } from '../shared/anagrams.js';
+import { buildAnagramIndex, findAnagrams, hasWord, searchWords, sortLetters } from '../shared/anagrams.js';
 import { describeAnagramQuery } from '../shared/helpers.js';
 
 const fullIndex = buildAnagramIndex(
@@ -151,4 +151,35 @@ test('findAnagrams enforces limit and targetLength and handles empty input', () 
     total: 0,
     label: ''
   });
+});
+
+test('hasWord and searchWords support exact lookups, filters, and accurate totals', () => {
+  assert.equal(hasWord(fullIndex, 'name'), true);
+  assert.equal(hasWord(fullIndex, '  TEAM  '), true);
+  assert.equal(hasWord(fullIndex, 'zzzzzz'), false);
+  assert.equal(hasWord(null, 'name'), false);
+
+  const filtered = searchWords(fullIndex, {
+    startsWith: 'MA',
+    endsWith: 'EN',
+    length: 5,
+    limit: 50
+  });
+  assert.ok(filtered.words.includes('MAVEN'));
+  assert.ok(filtered.words.every((w) => w.startsWith('MA') && w.endsWith('EN') && w.length === 5));
+
+  const excluded = searchWords(fullIndex, {
+    startsWith: 'MA',
+    endsWith: 'EN',
+    length: 5,
+    exclude: 'MAVEN'
+  });
+  assert.equal(excluded.words.includes('MAVEN'), false);
+
+  const broad = searchWords(fullIndex, { contains: 'E', limit: 20 });
+  assert.equal(broad.words.length, 20);
+  assert.ok(broad.total > 50_000, `expected accurate total >50k, got ${broad.total}`);
+  assert.deepEqual(broad.words, [...broad.words].sort());
+
+  assert.deepEqual(searchWords(null, { contains: 'E' }), { words: [], total: 0 });
 });

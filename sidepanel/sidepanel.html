@@ -51,13 +51,68 @@
           <div id="clue-summary" class="clue-summary"></div>
           <div id="clue-list"></div>
         </div>
+
+        <details id="nudge-card" class="card collapsible hidden">
+          <summary>Stuck? Gentle nudges</summary>
+          <p class="hint">Structural hints only — no answers. Each tier reveals a bit more.</p>
+          <div id="nudge-content"></div>
+          <div class="button-row">
+            <button id="nudge-more" type="button" class="primary">Show nudge</button>
+            <button id="nudge-reset" type="button">Reset nudges</button>
+          </div>
+        </details>
+
+        <details class="card collapsible">
+          <summary>Word tools (offline)</summary>
+          <p class="hint">Uses the local word list. No answers, no automatic lookups. Handy when you’d normally Google “is this a word?” or “words ending with …”.</p>
+          <div class="button-row tool-row">
+            <input id="word-check-input" class="search tool-grow" type="text" placeholder="Check a word (e.g. CATT)" />
+            <button id="word-check-btn" type="button">Check word</button>
+          </div>
+          <div id="word-check-result" class="hint"></div>
+          <hr class="divider" />
+          <div class="button-row tool-row">
+            <input id="pattern-contains" class="search tool-grow" type="text" placeholder="Contains (e.g. OIL)" />
+            <input id="pattern-length" class="search tool-len" type="number" min="2" max="15" placeholder="Length" />
+            <button id="pattern-search-btn" type="button">Find words</button>
+          </div>
+          <div class="button-row tool-row">
+            <input id="pattern-start" class="search tool-grow" type="text" placeholder="Starts with" />
+            <input id="pattern-end" class="search tool-grow" type="text" placeholder="Ends with" />
+          </div>
+          <div id="pattern-results" class="hint"></div>
+        </details>
+
+        <details class="card collapsible">
+          <summary>Raddle reference</summary>
+          <p class="hint">Common clue mechanics (examples use harmless words, not puzzle answers).</p>
+          <details><summary><strong>Change one letter</strong></summary><div class="hint">Replace one letter, same length. CAT → COT.</div></details>
+          <details><summary><strong>Add / remove a letter</strong></summary><div class="hint">Insert or drop one letter. AT → CAT, CART → CAT.</div></details>
+          <details><summary><strong>Anagram</strong></summary><div class="hint">Rearrange the same letters. LISTEN → SILENT.</div></details>
+          <details><summary><strong>Reversal</strong></summary><div class="hint">Read letters backward. TONE → ENOT (rare) / RAT → TAR.</div></details>
+          <details><summary><strong>Rhyme / sounds like</strong></summary><div class="hint">Same sound, different spelling possible. BAKE rhymes with CAKE.</div></details>
+          <details><summary><strong>Homophone</strong></summary><div class="hint">Sounds the same as another word. FLOUR / FLOWER.</div></details>
+          <details><summary><strong>Bigram / trigram</strong></summary><div class="hint">A chunk of 2 or 3 letters. Add the bigram "CH" to AT → CHAT.</div></details>
+          <details><summary><strong>Fill-in-the-blank</strong></summary><div class="hint">The clue gives a phrase with a missing word; the answer completes it.</div></details>
+          <details><summary><strong>Sound notation (/d/)</strong></summary><div class="hint">Slashes mean a sound, not a letter. “Add /d/ sound” can mean add a letter that makes that sound.</div></details>
+        </details>
       </section>
 
       <section id="view-archive" class="view">
         <div class="card">
           <h3>Archive explorer</h3>
-          <p class="hint">Metadata only: theme, date, and start → end words. No answers are fetched or shown.</p>
-          <input id="archive-search" class="search" type="search" placeholder="Search themes or start/end words" />
+          <p class="hint">Metadata only: theme, date, and start → end words. No answers are fetched or shown. Completion badges come from your local history.</p>
+          <div class="button-row archive-controls">
+            <input id="archive-search" class="search" type="search" placeholder="Search themes or start/end words" />
+            <select id="archive-filter" class="archive-filter" aria-label="Archive filter">
+              <option value="all">All puzzles</option>
+              <option value="unplayed">Unplayed</option>
+              <option value="in-progress">In progress</option>
+              <option value="completed">Completed</option>
+            </select>
+            <button id="archive-random" type="button" class="primary">Random unplayed</button>
+          </div>
+          <div id="archive-status" class="hint"></div>
           <div id="archive-list" class="archive-list"></div>
         </div>
       </section>
@@ -67,6 +122,11 @@
         <div class="card">
           <h3>Recent quests</h3>
           <div id="recent-list"></div>
+        </div>
+        <div class="card">
+          <h3>Activity (last 84 days)</h3>
+          <p class="hint">A small local streak calendar. Green = completed, amber = in progress.</p>
+          <div id="activity-calendar" class="activity-calendar"></div>
         </div>
       </section>
 
@@ -144,7 +204,10 @@
       <h2 id="celebration-title">Victory!</h2>
       <p id="celebration-subtitle">Every rung conquered.</p>
       <div id="celebration-stats" class="celebration-stats"></div>
-      <button id="celebration-continue" type="button" class="celebration-continue">Continue the quest →</button>
+      <div class="celebration-actions">
+        <button id="celebration-copy" type="button" class="celebration-continue celebration-secondary">Copy share result</button>
+        <button id="celebration-continue" type="button" class="celebration-continue">Continue the quest →</button>
+      </div>
     </div>
   </div>
 

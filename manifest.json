@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Raddle Companion",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "minimum_chrome_version": "116",
   "description": "A non-cheating side-panel companion for raddle.quest: progress, clue marking, notes, stats, reminders, and an archive browser.",
   "permissions": [

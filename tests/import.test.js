@@ -37,7 +37,7 @@ test('normalizeImportedRecord coerces rungs and clues into writable shapes', () 
   assert.equal(record.clues.bad, undefined);
 
   const fromObject = normalizeImportedRecord({
-    rungs: { 1: { guess: 'CAT', note: 'n' } },
+    rungs: { 1: { guess: 'CAT', note: 'n', startedAt: 100, solvedAt: 250, elapsedMs: 150 } },
     extraJunk: 'should-not-pass',
     celebratedAt: 123
   });
@@ -45,6 +45,9 @@ test('normalizeImportedRecord coerces rungs and clues into writable shapes', () 
   assert.deepEqual(fromObject.rungs[0], {});
   assert.equal(fromObject.rungs[1].guess, 'CAT');
   assert.equal(fromObject.rungs[1].note, 'n');
+  assert.equal(fromObject.rungs[1].startedAt, 100);
+  assert.equal(fromObject.rungs[1].solvedAt, 250);
+  assert.equal(fromObject.rungs[1].elapsedMs, 150);
   assert.equal('extraJunk' in fromObject, false);
   assert.equal(fromObject.celebratedAt, 123);
 });

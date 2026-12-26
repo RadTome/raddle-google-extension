@@ -929,3 +929,124 @@ textarea { resize: vertical; min-height: 42px; }
 @media (prefers-reduced-motion: reduce) {
   .celebration, .celebration * { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }
+
+/* --- added features --- */
+.button-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.button-row button, .button-row .primary { flex: 0 0 auto; }
+.tool-row { margin-bottom: 8px; }
+.tool-grow { flex: 1 1 120px; margin-bottom: 0; }
+.tool-len { width: 84px; flex: 0 0 auto; margin-bottom: 0; }
+.divider { border: 0; border-top: 1px solid var(--line); margin: 10px 0; }
+.collapsible > summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--text);
+  list-style-position: inside;
+  user-select: none;
+}
+.collapsible[open] > summary { margin-bottom: 8px; }
+.collapsible details { margin: 4px 0; }
+.collapsible details summary { cursor: pointer; font-size: 12px; color: var(--text); }
+.archive-controls { align-items: stretch; }
+.archive-controls .search { flex: 1 1 180px; margin-bottom: 0; }
+.archive-filter {
+  min-width: 140px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+}
+#archive-status { margin-top: 8px; min-height: 1.2em; }
+.puzzle-link .archive-badge {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--text) 8%, transparent);
+  color: var(--muted);
+}
+.archive-badge.done { background: var(--green-soft); color: var(--green); }
+.archive-badge.wip { background: var(--yellow-soft); color: var(--yellow); }
+.ladder-map { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.ladder-step {
+  min-width: 34px;
+  padding: 6px 0;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+.ladder-step.solved { background: var(--green-soft); border-color: color-mix(in srgb, var(--green) 45%, var(--line)); color: var(--green); }
+.ladder-step.current { background: color-mix(in srgb, var(--brand-1) 18%, var(--card)); border-color: var(--brand-1); color: var(--brand-1); font-weight: 700; }
+.ladder-step.anchor { background: color-mix(in srgb, var(--text) 8%, var(--card)); color: var(--muted); cursor: default; }
+.ladder-step.selected { outline: 2px solid var(--quest-gold); outline-offset: 1px; }
+.ladder-legend { font-size: 11px; color: var(--muted); margin-bottom: 8px; }
+.clue-controls { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; margin-top: 8px; }
+.clue-focus {
+  margin-left: 8px;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--brand-1) 18%, transparent);
+  color: var(--brand-1);
+}
+.candidate-check {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--text) 4%, var(--card));
+  color: var(--text);
+  font-size: 12px;
+}
+.candidate-check ul { margin: 6px 0 0 18px; padding: 0; }
+.candidate-check .pass, .candidate-check li.pass { color: var(--green); }
+.candidate-check .fail, .candidate-check li.fail { color: var(--red); }
+.candidate-check .neutral, .candidate-check li.neutral { color: var(--muted); }
+.nudge-item {
+  padding: 8px 10px;
+  margin: 6px 0;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--brand-1) 10%, var(--card));
+  border-left: 4px solid var(--brand-1);
+  color: var(--text);
+  font-size: 12px;
+}
+.share-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.copy-status { font-size: 12px; color: var(--green); min-height: 1.2em; align-self: center; }
+.activity-calendar { display: grid; grid-template-columns: repeat(12, 1fr); gap: 4px; margin-top: 10px; }
+.cal-cell {
+  aspect-ratio: 1 / 1;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 10%, var(--card));
+  position: relative;
+}
+.cal-cell.done { background: var(--quest-emerald); }
+.cal-cell.wip { background: var(--quest-gold); }
+.cal-cell.today { outline: 2px solid var(--brand-1); outline-offset: 1px; }
+.cal-cell[title] { cursor: default; }
+.rung-time { font-size: 11px; color: var(--muted); margin-left: 6px; }
+.puzzle-subrow { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+.linklike { background: none; border: 0; padding: 0; color: var(--brand-1); cursor: pointer; text-decoration: underline; font: inherit; }
+.banner-note {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--yellow-soft);
+  color: var(--yellow);
+  font-size: 12px;
+}
+.celebration-actions { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.celebration-secondary {
+  font-size: 0.92em;
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  box-shadow: none;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+}
+@media (max-width: 420px) { .activity-calendar { grid-template-columns: repeat(7, 1fr); } }

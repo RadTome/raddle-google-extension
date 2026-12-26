@@ -5,20 +5,22 @@ A Chrome (Manifest V3) extension that helps you play [raddle.quest](https://radd
 ## What it does
 
 - **Today panel** — automatically detects the open puzzle (number, date, theme, start → end word, rung lengths, active rung, and the visible clue bank).
-- **Compact status** — puzzle metadata, running timer, hint count, and in-progress/complete state. The site already shows the ladder itself, so the panel does not duplicate it.
-- **Victory celebration** — when the site marks a puzzle complete, the side panel is taken over by an animated confetti/trophy celebration with quest stats. Dismiss with the button or Escape; toggle it off in Settings.
+- **Compact status & ladder map** — puzzle metadata, rung counter, compact clickable ladder map, running timer, hint count, in-progress/complete state, and quick **Copy puzzle link** / **Copy share result** buttons.
+- **Victory celebration** — when the site marks a puzzle complete, the side panel plays a full-panel celebration with a photorealistic fireworks backdrop, 3D trophy graphic, live `<canvas>` fireworks & confetti cannons, quest stats, and one-click **Copy share result**. Dismiss with the button or Escape; toggle it off in Settings.
 - **Quest theme** — a colorful adventure-style UI with a violet/gold header, gem markers, themed tab icons (`⚔ 📜 🏆 ⚙`), and gold/emerald/violet accents. Works in both light and dark mode.
 - **Theme sync** — the side panel follows raddle.quest's light/dark UI toggle automatically; when no puzzle tab is available it falls back to your OS preference.
-- **Clue bank scratchpad** — each clue has a colored button that cycles `Mark → Maybe → Crossed out → Used`. Unsolved marks reset automatically when you advance to the next rung; when a rung is solved, its clue moves below the pending clues in solve order and is pinned as `USED` with the answer shown. Pending clues stay in the site's original order. Marking `USED` by hand is a normal, reversible mark — only clues the extension detects as solved are pinned. Clues are keyed by their text with the highlighted word replaced by `^`, so used clues stay matched even as the site rewrites anchors.
-- **Rung scratchpad** — optional per-rung candidate word + notes, hidden behind a **Notes** button in the puzzle card. It follows the active rung until you pin another one.
-- **Local stats** — completed puzzles, consecutive-day streak, average solve time, hint-free solves, and saved notes/marks.
+- **Clue bank scratchpad & Focus mode** — each clue has a colored button that cycles `Mark → Maybe → Crossed out → Used`, plus **Focus mode** (hide non-fits and rank likely fits first), **Hide crossed out**, and **Only unmarked** filters. Unsolved marks reset automatically when you advance to the next rung; when a rung is solved, its clue moves below the pending clues in solve order and is pinned as `USED` with the answer shown. Pending clues stay in the site's original order. Marking `USED` by hand is a normal, reversible mark — only clues the extension detects as solved are pinned. Clues are keyed by their text with the highlighted word replaced by `^`, so used clues stay matched even as the site rewrites anchors.
+- **Rung scratchpad & candidate checker** — optional per-rung candidate word, notes, and timing tucked behind a **Notes** button in the puzzle card. It follows the active rung until you pin another one, and checks your guess against visible clue mechanics and the offline word list.
+- **Local stats & 84-day activity calendar** — completed puzzles, consecutive-day streak, average solve time, hint-free solves, saved notes/marks, and an 84-day local streak heatmap.
 - **Hint counter** — counts presses of the site's lightbulb "Show hint" button (optional, local only).
 - **Daily reminder** — opt-in Chrome notification at a time you choose, with a deep link to raddle.quest.
-- **Clue explainer** — adds a plain-English note and a harmless example for common phrasings like `/d/ sound`, `change one letter`, `anagram`, and `insert a letter`. Toggleable in the Clue bank header; examples never use puzzle answers.
-- **Length filter** — flags clues as `NOT THIS ONE` when the wording implies a different answer length than the selected rung, and `COULD BE IT` when the length matches (e.g. "change one letter" keeps the length, "add/insert a letter" adds one, "drop a letter" removes one). Uses only clue text and lengths — never answers. Toggleable in the Clue bank header. The site's first hint blanks the green word in every wrong clue; the panel keeps the last known word so these flags (and your marks) survive a hint.
+- **Clue explainer** — adds a plain-English note and a harmless example for common phrasings like `/d/ sound`, `change one letter`, `anagram`, `drop outside letters`, and `insert a letter`. Toggleable in the Clue bank header; examples never use puzzle answers.
+- **Smarter length & mechanics filter** — flags clues as `NOT THIS ONE` when the wording can't produce the selected rung's length (including multi-word targets like `(3 3)`), requires missing named letters, uses an out-of-bounds ordinal, asks for a middle letter on an even-length word, or has an unambiguous `a`/`an` mismatch; flags `COULD BE IT` when the length matches. Uses only clue text and lengths — never answers. Toggleable in the Clue bank header. The site's first hint blanks the green word in every wrong clue; the panel keeps the last known word so these flags (and your marks) survive a hint.
+- **Letter previews & offline anagram finder** — toggleable **Preview letters** line for deterministic transformations (drops, shifts, reversals, anagram pools), plus an on-demand **Show anagrams** button on matching anagram clues backed by a bundled offline public-domain ENABLE1 word list (`public/data/words.txt`).
+- **Collapsible helpers** — **Stuck? Gentle nudges** (3-tier structural hints), **Word tools (offline)** (word check & pattern search), and **Raddle reference** sit collapsed below the Clue bank so clues stay above the fold.
 - **Hint highlight** — when the site's lightbulb hint reveals which clue is correct, the companion marks it `HINT: THIS ONE` and highlights its row. Mirrors the site's own fade, without disclosing any answer data.
 - **Streak saver** — when enabled, the reminder warns you if you have an active streak and today's puzzle isn't solved yet, or confirms the streak is secure once you've solved it. A day counts only when its puzzle is completed (or marked complete).
-- **Archive explorer** — searchable, metadata-only view of past puzzles using the site's public theme manifest (theme, date, start → end words). No answer data is fetched or shown.
+- **Archive explorer** — searchable, metadata-only view of past puzzles using the site's public theme manifest (theme, date, start → end words) with local completion badges, Unplayed / In progress / Completed filters, and a **Random unplayed** launcher. No answer data is fetched or shown.
 - **Export / import** — all data lives in `chrome.storage.local`; back it up or move it as JSON.
 
 It deliberately **never reads the site's answer YAML**, never auto-solves, and sends nothing anywhere.
@@ -64,7 +66,9 @@ manifest.json
 background/service-worker.js   reminder alarm, hint counting, panel behavior
 content/parser.js              read-only DOM -> puzzle state
 content/index.js               MutationObserver + message bridge
-shared/helpers.js              pure helpers (dates, stats, formatting)
+public/data/words.txt           offline ENABLE1 word list (anagrams & word tools)
+shared/anagrams.js             pure offline anagram index & pattern search
+shared/helpers.js              pure helpers (dates, stats, clue checks, formatting)
 shared/store.js                chrome.storage.local wrapper
 sidepanel/                     side panel UI
 tests/                         helper, parser, store and background tests

@@ -3,6 +3,9 @@ import {
   RADDLE_ORIGIN,
   STORAGE_KEY,
   analyzeClueFit,
+  archiveStatusForDate,
+  buildNudges,
+  buildShareText,
   computeStats,
   describeAnagramQuery,
   explainClue,
@@ -12,15 +15,17 @@ import {
   isRecord,
   isValidPuzzleState,
   pickRaddleTab,
+  pickRandomUnplayed,
   previewClueTransform,
   primaryTabLabel,
   puzzleUrl,
   reconcileClues,
   sanitizeImportedData,
   sortCluesForDisplay,
-  todayKey
+  todayKey,
+  validateCandidateAgainstClue
 } from '../shared/helpers.js';
-import { buildAnagramIndex, findAnagrams } from '../shared/anagrams.js';
+import { buildAnagramIndex, findAnagrams, hasWord, searchWords } from '../shared/anagrams.js';
 import { clearStore, getStore, updateStore } from '../shared/store.js';
 
 const $ = (selector) => document.querySelector(selector);
@@ -34,6 +39,12 @@ let anagramIndexPromise = null;
 let anagramIndexError = null;
 const expandedAnagrams = new Set();
 let trackedTabId = null;
+let celebrationCopyTimer = null;
+let clueFocusMode = false;
+let hideCrossedOut = false;
+let showOnlyUnmarked = false;
+let archiveFilter = 'all';
+const nudgeLevelByKey = new Map();
 
 async function loadAnagramIndex() {
   if (anagramIndex) return anagramIndex;
@@ -356,17 +367,26 @@ async function mergeState(state, previousState) {
     for (let index = 0; index < rungCount; index += 1) {
       const prior = isRecord(existingRungs[index]) ? existingRungs[index] : {};
       const rung = incomingRungs[index];
-      rungs[index] = rung
-        ? {
-            ...prior,
-            index,
-            length: rung.length,
-            typed: rung.typed,
-            active: rung.active,
-            isAnchor: rung.isAnchor,
-            displayText: rung.displayText
-          }
-        : prior;
+      if (rung) {
+        const next = {
+          ...prior,
+          index,
+          length: rung.length,
+          typed: rung.typed,
+          active: rung.active,
+          isAnchor: rung.isAnchor,
+          displayText: rung.displayText
+        };
+        if (next.displayText && !prior.displayText && !next.solvedAt) next.solvedAt = now;
+        if (next.active && !prior.active && !next.startedAt) next.startedAt = now;
+        // if active rung changed away, record elapsed
+        if (prior.active && !next.active && prior.startedAt && !next.elapsedMs) {
+          next.elapsedMs = Math.max(0, now - prior.startedAt);
+        }
+        rungs[index] = next;
+      } else {
+        rungs[index] = prior;
+      }
     }
 
     const alreadyCompleted = Boolean(
@@ -428,6 +448,8 @@ async function renderToday() {
     clear(rungCurrent);
     clear($('#clue-summary'));
     $('#rung-card').classList.add('hidden');
+    $('#nudge-card')?.classList.add('hidden');
+    clear($('#nudge-content'));
     empty.classList.remove('hidden');
     empty.textContent = 'Open a Raddle puzzle on raddle.quest and this panel will fill in automatically.';
     return;
@@ -443,6 +465,8 @@ async function renderToday() {
     clear(rungTabs);
     clear(rungCurrent);
     $('#rung-card').classList.add('hidden');
+    $('#nudge-card')?.classList.add('hidden');
+    clear($('#nudge-content'));
     clear($('#clue-summary'));
     return;
   }
@@ -450,10 +474,42 @@ async function renderToday() {
   ensureSelectedRung();
   rungNotesOpen = data.settings.rungNotesOpen !== false;
   $('#rung-card').classList.toggle('hidden', !rungNotesOpen);
+  $('#nudge-card').classList.toggle('hidden', false);
   renderPuzzleCard(record);
   if (rungNotesOpen) renderRungScratchpad(record);
   renderClues(record, data.settings);
+  renderNudges(record);
   updateTimer();
+}
+
+async function copyText(text, statusEl) {
+  let ok = false;
+  try {
+    await navigator.clipboard.writeText(text);
+    ok = true;
+  } catch (_) {
+    try {
+      const ta = h('textarea', { style: 'position:fixed;left:-9999px' }, text);
+      document.body.append(ta);
+      ta.select();
+      ok = Boolean(document.execCommand('copy'));
+      ta.remove();
+    } catch (_) {
+      ok = false;
+    }
+  }
+  if (statusEl && ok) {
+    statusEl.textContent = 'Copied!';
+    setTimeout(() => {
+      if (statusEl.textContent === 'Copied!') statusEl.textContent = '';
+    }, 1500);
+  } else if (statusEl) {
+    statusEl.textContent = 'Copy failed';
+    setTimeout(() => {
+      if (statusEl.textContent === 'Copy failed') statusEl.textContent = '';
+    }, 1500);
+  }
+  return ok;
 }
 
 function renderPuzzleCard(record) {
@@ -465,45 +521,69 @@ function renderPuzzleCard(record) {
   if (record.date) meta.append(h('span', { class: 'chip', text: record.date }));
   if (record.theme) meta.append(h('span', { class: 'chip', text: record.theme }));
   meta.append(h('span', { class: 'chip', text: record.direction === 'up' ? 'solving ↑' : 'solving ↓' }));
-  meta.append(h('span', { class: 'chip', text: record.completed ? 'quest complete 🏆' : 'on the trail ⚔' }));
+  meta.append(h('span', { class: 'chip', text: record.completed ? 'quest complete ✓' : 'on the trail…' }));
+  const totalMiddle = (record.rungs ?? []).filter((r) => r && !r.isAnchor && r.index > 0).length;
+  const solvedMiddle = (record.rungs ?? []).filter((r) => r && !r.isAnchor && r.index > 0 && r.displayText).length;
+  if (totalMiddle) meta.append(h('span', { class: 'chip', text: `${solvedMiddle}/${totalMiddle} rungs` }));
 
   const markLabel = record.manuallyCompleted ? 'Unmark complete' : 'Mark complete';
-  const markButton = h('button', {
-    type: 'button',
-    class: record.completed ? '' : 'primary',
-    text: `🏆 ${markLabel}`,
-    onclick: () => void enqueue(toggleManualComplete)
-  });
-  const notesButton = h('button', {
-    type: 'button',
-    class: 'notes-toggle',
-    'aria-expanded': String(rungNotesOpen),
-    text: `🗺 Notes ${rungNotesOpen ? '▾' : '▸'}`,
-    onclick: () => void enqueue(toggleRungNotes)
-  });
-  const resetButton = h('button', {
-    type: 'button',
-    text: 'Reset local data',
-    onclick: () => void enqueue(resetPuzzle)
-  });
+  const markButton = h('button', { type: 'button', class: record.completed ? '' : 'primary', text: `✓ ${markLabel}`, onclick: () => void enqueue(toggleManualComplete) });
+  const notesButton = h('button', { type: 'button', class: 'notes-toggle', 'aria-expanded': String(rungNotesOpen), text: `📝 Notes ${rungNotesOpen ? '▾' : '▸'}`, onclick: () => void enqueue(toggleRungNotes) });
+  const resetButton = h('button', { type: 'button', text: 'Reset local data', onclick: () => void enqueue(resetPuzzle) });
+
+  const copyStatus = h('span', { class: 'copy-status' });
+  const shareRow = h('div', { class: 'share-row' },
+    h('button', { type: 'button', text: 'Copy puzzle link', onclick: () => void copyText(puzzleUrl(record.date) || RADDLE_ORIGIN, copyStatus) }),
+    h('button', { type: 'button', text: 'Copy share result', onclick: async () => {
+      const data = await getStore();
+      await copyText(buildShareText(record, computeStats(data)), copyStatus);
+    }}),
+    copyStatus
+  );
+
+  const isArchive = record.date && record.date !== todayKey();
+  const ladder = renderLadderMap(record);
 
   card.append(
-    h(
-      'div',
-      { class: 'puzzle-title' },
-      record.fromWord ?? '?',
-      ' → ',
-      record.toWord ?? '?'
-    ),
+    h('div', { class: 'puzzle-title' }, record.fromWord ?? '?', ' → ', record.toWord ?? '?'),
     meta,
-    h(
-      'div',
-      { class: 'status-row' },
-      h('span', {}, `Hints pressed: ${record.hintClicks ?? 0}`),
-      h('strong', { id: 'elapsed', text: '00:00' })
-    ),
-    h('div', { class: 'button-row' }, markButton, notesButton, resetButton)
+    isArchive ? h('div', { class: 'banner-note', text: `Archive puzzle (${record.date}). Your progress is saved locally just like today's puzzle.` }) : null,
+    ladder,
+    h('div', { class: 'status-row' }, h('span', {}, `Hints pressed: ${record.hintClicks ?? 0}`), h('strong', { id: 'elapsed', text: '00:00' })),
+    h('div', { class: 'button-row' }, markButton, notesButton, resetButton),
+    shareRow
   );
+}
+
+function renderLadderMap(record) {
+  const rungs = (currentState?.rungs ?? []).filter(Boolean);
+  if (!rungs.length) return null;
+  const wrap = h('div', {});
+  const map = h('div', { class: 'ladder-map', 'aria-label': 'Ladder map' });
+  for (const rung of rungs) {
+    const isAnchor = rung.isAnchor || rung.index === 0 || rung.index === rungs.length - 1;
+    const solved = Boolean(rung.displayText) && !rung.active;
+    const current = Boolean(rung.active);
+    const selected = rung.index === selectedRungIndex;
+    const cls = ['ladder-step', isAnchor ? 'anchor' : '', solved ? 'solved' : '', current ? 'current' : '', selected ? 'selected' : ''].filter(Boolean).join(' ');
+    const label = isAnchor ? (rung.index === 0 ? 'S' : 'E') : String(rung.index);
+    const title = isAnchor
+      ? (rung.displayText || (rung.index === 0 ? record.fromWord : record.toWord) || 'Anchor')
+      : `Rung ${rung.index} · ${formatRungTarget(rung) ?? '?'}${solved ? ' · solved' : current ? ' · current' : ''}`;
+    const btn = h('button', { type: 'button', class: cls, title, text: label });
+    if (!isAnchor) {
+      btn.addEventListener('click', () => void enqueue(async () => {
+        selectedRungIndex = rung.index;
+        rungSelectionPinned = true;
+        await renderToday();
+      }));
+    } else {
+      btn.disabled = true;
+    }
+    map.append(btn);
+  }
+  wrap.append(map, h('div', { class: 'ladder-legend', text: 'S/E = anchors · green = solved · purple = current · click a number to inspect that rung' }));
+  return wrap;
 }
 
 const CLUE_STATUS_LABELS = {
@@ -557,6 +637,7 @@ function renderClues(record, settings = {}) {
   let ruledOut = 0;
   let possibleByLength = 0;
 
+  const rendered = [];
   for (const [key, clue] of entries) {
     if (!clue || typeof clue !== 'object' || Array.isArray(clue)) continue;
     const status = clue.status ?? 'none';
@@ -572,79 +653,38 @@ function renderClues(record, settings = {}) {
 
     const flag =
       verdict?.fits === false
-        ? h('span', {
-            class: 'clue-flag',
-            title:
-              verdict.kind === 'length'
-                ? `Expected ${verdict.reason}, but this rung needs ${targetLabel ?? targetLength}`
-                : verdict.reason,
-            text: 'NOT THIS ONE'
-          })
+        ? h('span', { class: 'clue-flag', title: verdict.kind === 'length' ? `Expected ${verdict.reason}, but this rung needs ${targetLabel ?? targetLength}` : verdict.reason, text: 'NOT THIS ONE' })
         : verdict?.fits === true
-          ? h('span', {
-              class: 'clue-flag possible',
-              title: `Expected ${verdict.reason}, matching this rung`,
-              text: 'COULD BE IT'
-            })
+          ? h('span', { class: 'clue-flag possible', title: `Expected ${verdict.reason}, matching this rung`, text: 'COULD BE IT' })
           : null;
 
-    const preview =
-      previewEnabled && clue.pinned !== true && verdict?.fits !== false
-        ? previewClueTransform(clue.text, clue.currentWord, key)
-        : null;
+    const preview = previewEnabled && clue.pinned !== true && verdict?.fits !== false
+      ? previewClueTransform(clue.text, clue.currentWord, key)
+      : null;
     const help = explanationsEnabled && clue.pinned !== true ? explainClue(clue.text) : null;
-    const clueMain = h(
-      'div',
-      { class: 'clue-main' },
-      h(
-        'div',
-        { class: `clue-text status-${status}${verdict?.fits === false ? ' impossible' : ''}` },
+    const clueMain = h('div', { class: 'clue-main' },
+      h('div', { class: `clue-text status-${status}${verdict?.fits === false ? ' impossible' : ''}` },
         clue.text,
         clue.answer ? h('strong', {}, ` → ${clue.answer}`) : null,
         flag,
-        revealed
-          ? h('span', {
-              class: 'clue-flag hint',
-              title: 'The hint revealed this as the correct clue',
-              text: 'HINT: THIS ONE'
-            })
-          : null
+        revealed ? h('span', { class: 'clue-flag hint', title: 'The hint revealed this as the correct clue', text: 'HINT: THIS ONE' }) : null
       )
     );
     if (preview) {
-      clueMain.append(
-        h(
-          'div',
-          { class: 'clue-preview' },
-          h('strong', {}, 'Preview: '),
-          h('code', { text: preview.result }),
-          h('span', { text: ` (${preview.note})` })
-        )
-      );
+      clueMain.append(h('div', { class: 'clue-preview' }, h('strong', {}, 'Preview: '), h('code', { text: preview.result }), h('span', { text: ` (${preview.note})` })));
     }
     if (help) {
-      clueMain.append(
-        h('div', { class: 'clue-help' }, h('strong', {}, `${help.label}: `), help.text, ' ', h('em', {}, help.example))
-      );
+      clueMain.append(h('div', { class: 'clue-help' }, h('strong', {}, `${help.label}: `), help.text, ' ', h('em', {}, help.example)));
     }
 
-    const anagramQuery =
-      clue.pinned !== true && verdict?.fits !== false
-        ? describeAnagramQuery(clue.text, clue.currentWord, key)
-        : null;
+    const anagramQuery = clue.pinned !== true && verdict?.fits !== false
+      ? describeAnagramQuery(clue.text, clue.currentWord, key)
+      : null;
     if (anagramQuery) {
       const anagramId = `${record.key}::${key}::${clue.currentWord ?? ''}::${targetLength ?? ''}`;
       const isExpanded = expandedAnagrams.has(anagramId);
-      const wrap = h(
-        'div',
-        { class: 'clue-anagrams' },
-        h('button', {
-          type: 'button',
-          class: 'anagram-toggle',
-          'data-anagram-id': anagramId,
-          'aria-expanded': String(isExpanded),
-          text: isExpanded ? 'Hide anagrams' : 'Show anagrams'
-        })
+      const wrap = h('div', { class: 'clue-anagrams' },
+        h('button', { type: 'button', class: 'anagram-toggle', 'data-anagram-id': anagramId, 'aria-expanded': String(isExpanded), text: isExpanded ? 'Hide anagrams' : 'Show anagrams' })
       );
       if (isExpanded) {
         const resultsBox = h('div', { class: 'anagram-results' });
@@ -655,22 +695,13 @@ function renderClues(record, settings = {}) {
         } else {
           const res = findAnagrams(anagramQuery, anagramIndex, { targetLength, limit: 60 });
           if (res.total === 0) {
-            resultsBox.append(
-              h('span', { class: 'anagram-more', text: `No English words found (${res.label}).` })
-            );
+            resultsBox.append(h('span', { class: 'anagram-more', text: `No English words found (${res.label}).` }));
           } else {
             const chips = h('div', { class: 'anagram-chips' });
-            for (const word of res.words) {
-              chips.append(h('code', { class: 'anagram-word', text: word }));
-            }
+            for (const word of res.words) chips.append(h('code', { class: 'anagram-word', text: word }));
             resultsBox.append(chips);
             if (res.total > res.words.length) {
-              resultsBox.append(
-                h('div', {
-                  class: 'anagram-more',
-                  text: `(${res.total} total; showing first ${res.words.length})`
-                })
-              );
+              resultsBox.append(h('div', { class: 'anagram-more', text: `(${res.total} total; showing first ${res.words.length})` }));
             }
           }
         }
@@ -679,15 +710,30 @@ function renderClues(record, settings = {}) {
       clueMain.append(wrap);
     }
 
-    container.append(
-      h(
-        'div',
-        { class: `clue-row${revealed ? ' revealed' : ''}` },
-        clueMain,
-        clueStatus(status, key, clue.pinned === true, record.key)
-      )
-    );
+    rendered.push({
+      key, clue, status, revealed, verdict,
+      node: h('div', { class: `clue-row${revealed ? ' revealed' : ''}` }, clueMain, clueStatus(status, key, clue.pinned === true, record.key))
+    });
   }
+
+  // Apply focus/filter modes (visual workflow aid, not answer data).
+  let visible = rendered.filter(({ clue, status, verdict }) => {
+    if (clue.pinned === true) return true; // solved clues stay visible
+    if (hideCrossedOut && status === 'ruled') return false;
+    if (showOnlyUnmarked && status !== 'none') return false;
+    if (clueFocusMode && verdict?.fits === false) return false;
+    return true;
+  });
+  // In focus mode, sort likely fits first.
+  if (clueFocusMode) {
+    const rank = (v) => (v?.verdict?.fits === true ? 0 : v?.verdict?.fits == null ? 1 : 2);
+    visible = visible.slice().sort((a, b) => {
+      if (a.clue.pinned !== b.clue.pinned) return a.clue.pinned ? 1 : -1;
+      return rank(a) - rank(b);
+    });
+  }
+  for (const item of visible) container.append(item.node);
+  if (!visible.length) container.append(h('p', { class: 'hint', text: 'No clues match the current filters.' }));
 
   const filterInput = h('input', { type: 'checkbox', id: 'length-filter' });
   filterInput.checked = lengthFilterEnabled;
@@ -695,30 +741,25 @@ function renderClues(record, settings = {}) {
   explainInput.checked = explanationsEnabled;
   const previewInput = h('input', { type: 'checkbox', id: 'preview-toggle' });
   previewInput.checked = previewEnabled;
+  const focusInput = h('input', { type: 'checkbox', id: 'focus-mode' });
+  focusInput.checked = clueFocusMode;
+  const hideRuledInput = h('input', { type: 'checkbox', id: 'hide-ruled' });
+  hideRuledInput.checked = hideCrossedOut;
+  const onlyUnmarkedInput = h('input', { type: 'checkbox', id: 'only-unmarked' });
+  onlyUnmarkedInput.checked = showOnlyUnmarked;
 
   summary.append(
-    selectedRung
-      ? h(
-          'div',
-          { class: 'clue-target' },
-          `Rung ${selectedRung.index} target: `,
-          h('strong', {}, targetLabel ?? '?')
-        )
-      : null,
-    h('span', {}, [
-      `${counts.candidate} maybe · ${counts.ruled} crossed out · ${counts.used} used`,
-      possibleByLength ? ` · ${possibleByLength} could fit` : '',
-      ruledOut ? ` · ${ruledOut} ruled out` : '',
-      revealedKey ? ' · 1 clue revealed by hint' : ''
-    ].join('')),
-    h('label', { class: 'filter-toggle' }, filterInput, h('span', { text: 'Filter by length' })),
-    h('label', { class: 'filter-toggle' }, explainInput, h('span', { text: 'Explain clues' })),
-    h('label', { class: 'filter-toggle' }, previewInput, h('span', { text: 'Preview letters' })),
-    h('button', {
-      type: 'button',
-      text: 'Clear marks',
-      onclick: () => void enqueue(clearClueMarks)
-    })
+    selectedRung ? h('div', { class: 'clue-target' }, `Rung ${selectedRung.index} target: `, h('strong', {}, targetLabel ?? '?'), clueFocusMode ? h('span', { class: 'clue-focus', text: `Focus mode: ${possibleByLength} fit / ${entries.filter(([,c])=>c?.pinned!==true).length} pending` }) : null) : null,
+    h('span', {}, [`${counts.candidate} maybe · ${counts.ruled} crossed out · ${counts.used} used`, possibleByLength ? ` · ${possibleByLength} could fit` : '', ruledOut ? ` · ${ruledOut} ruled out by mechanics` : '', revealedKey ? ' · 1 clue revealed by hint' : ''].join('')),
+    h('div', { class: 'clue-controls' },
+      h('label', { class: 'filter-toggle' }, filterInput, h('span', { text: 'Filter by length' })),
+      h('label', { class: 'filter-toggle' }, explainInput, h('span', { text: 'Explain clues' })),
+      h('label', { class: 'filter-toggle' }, previewInput, h('span', { text: 'Preview letters' })),
+      h('label', { class: 'filter-toggle' }, focusInput, h('span', { text: 'Focus mode (hide non-fits)' })),
+      h('label', { class: 'filter-toggle' }, hideRuledInput, h('span', { text: 'Hide crossed out' })),
+      h('label', { class: 'filter-toggle' }, onlyUnmarkedInput, h('span', { text: 'Only unmarked' })),
+      h('button', { type: 'button', text: 'Clear marks', onclick: () => void enqueue(clearClueMarks) })
+    )
   );
 }
 
@@ -811,21 +852,67 @@ function renderRungScratchpad(record) {
   const note = live?.field === 'note' && live.value !== null ? live.value : (saved.note ?? '');
   const stateLabel = rung.displayText ? 'solved' : rung.active ? 'current' : 'open';
 
+  // Candidate validator: check the user's guess against visible clue constraints (no answers).
+  const guessValue = (guess || '').trim();
+  const pendingClues = Object.entries(record.clues ?? {}).filter(([, c]) => c && c.pinned !== true);
+  const validationBlock = h('div', { class: 'candidate-check' });
+  if (guessValue) {
+    const checksByClue = pendingClues.map(([key, clue]) => {
+      const verdict = analyzeClueFit(clue.text, clue.currentWord, rung.length, key);
+      const v = validateCandidateAgainstClue({ candidate: guessValue, clueText: clue.text, currentWord: clue.currentWord, targetLength: rung.length, clueKey: key });
+      return { key, clue, verdict, v };
+    }).filter(({ verdict, v }) => verdict?.fits !== false || v.ok !== null);
+    checksByClue.sort((a, b) => {
+      const sa = (a.v.ok === true ? 0 : a.v.ok === null ? 1 : 2) + (a.verdict?.fits === true ? -1 : 0);
+      const sb = (b.v.ok === true ? 0 : b.v.ok === null ? 1 : 2) + (b.verdict?.fits === true ? -1 : 0);
+      return sa - sb;
+    });
+    const top = checksByClue.slice(0, 3);
+    if (!top.length) {
+      validationBlock.append(h('div', { text: 'No mechanical checks available for this guess.' }));
+    } else {
+      validationBlock.append(h('div', { text: `Check "${guessValue.toUpperCase()}" against visible clues (no answers):` }));
+      for (const item of top) {
+        const list = h('ul');
+        for (const c of item.v.checks) list.append(h('li', { class: c.ok === true ? 'pass' : c.ok === false ? 'fail' : 'neutral', text: `${c.ok === true ? '✓' : c.ok === false ? '✗' : '•'} ${c.label}` }));
+        validationBlock.append(h('div', { style: 'margin-top:6px;' }, h('strong', { text: `Clue: ${item.clue.text.slice(0, 90)}${item.clue.text.length > 90 ? '…' : ''}` }), list));
+      }
+    }
+    // Offline word-list check (no network)
+    const guessWord = guessValue.toUpperCase().replace(/[^A-Z]/g, '');
+    if (guessWord) {
+      if (anagramIndex) {
+        const known = hasWord(anagramIndex, guessWord);
+        validationBlock.append(h('div', { style: 'margin-top:8px;', class: known ? 'pass' : 'neutral', text: known ? `✓ "${guessWord}" is in the offline word list.` : `• "${guessWord}" was not found in the offline word list (could still be valid: proper noun/plural/variant).` }));
+      } else if (anagramIndexError) {
+        validationBlock.append(h('div', { class: 'neutral', style: 'margin-top:8px;', text: `Word list unavailable: ${anagramIndexError}` }));
+      } else {
+        validationBlock.append(h('div', { class: 'neutral', style: 'margin-top:8px;', text: 'Loading offline word list…' }));
+        if (!anagramIndexPromise) {
+          void loadAnagramIndex().then(() => enqueue(renderToday));
+        }
+      }
+    }
+  } else {
+    validationBlock.append(h('div', { class: 'hint', text: 'Type a candidate guess to check it against visible clue mechanics (length/anagram/letter-change) and the offline word list. No answers are revealed.' }));
+  }
+
   current.append(
     h(
       'div',
       { class: 'rung-current-head' },
-      h('span', {}, `Rung ${rung.index} · ${formatRungTarget(rung) ?? '? letters'}`),
+      h('span', {}, `Rung ${rung.index} · ${formatRungTarget(rung) ?? '? letters'}`, (saved.elapsedMs || (saved.startedAt && !saved.solvedAt)) ? h('span', { class: 'rung-time', text: `⏱ ${formatDuration(saved.elapsedMs || (Date.now() - saved.startedAt))}` }) : null),
       h('span', { class: `rung-state status-${stateLabel}`, text: stateLabel })
     ),
     h('input', {
       type: 'text',
       value: guess,
-      placeholder: 'Candidate word',
+      placeholder: 'Candidate word (checked against clue mechanics)',
       'data-puzzle-key': record.key,
       'data-rung': rung.index,
       'data-field': 'guess'
     }),
+    validationBlock,
     h(
       'textarea',
       {
@@ -837,17 +924,23 @@ function renderRungScratchpad(record) {
       note
     ),
     h('div', { class: 'rung-actions' },
-      h('button', {
-        type: 'button',
-        text: 'Follow current rung',
-        onclick: () => void enqueue(async () => {
-          rungSelectionPinned = false;
-          await renderToday();
-        })
-      })
+      h('button', { type: 'button', text: 'Check guess now', onclick: () => void enqueue(async () => { if (!anagramIndex) await loadAnagramIndex(); await renderToday(); }) }),
+      h('button', { type: 'button', text: 'Define guess', onclick: () => {
+        const w = (guessValue || '').trim(); if (!w) return;
+        chrome.tabs.create({ url: `https://www.merriam-webster.com/dictionary/${encodeURIComponent(w.toLowerCase())}` });
+      }}),
+      h('button', { type: 'button', text: 'Follow current rung', onclick: () => void enqueue(async () => { rungSelectionPinned = false; await renderToday(); }) })
+    ),
+    h('div', { class: 'hint', style: 'margin-top:8px;' },
+      'Quick reference: ',
+      h('a', { href: 'https://www.merriam-webster.com/', target: '_blank', rel: 'noopener noreferrer', text: 'Dictionary' }),
+      ' · ',
+      h('a', { href: 'https://www.thesaurus.com/', target: '_blank', rel: 'noopener noreferrer', text: 'Thesaurus' }),
+      ' · ',
+      h('a', { href: 'https://www.rhymezone.com/', target: '_blank', rel: 'noopener noreferrer', text: 'RhymeZone' }),
+      ' (opens in a new tab; no automatic lookups).'
     )
   );
-
   if (live) {
     const replacement = current.querySelector(
       `[data-rung="${live.rung}"][data-field="${live.field}"]`
@@ -1215,8 +1308,32 @@ async function resetPuzzle() {
   await updateStore((data) => {
     delete data.puzzles[currentState.key];
   });
+  nudgeLevelByKey.delete(currentState.key);
   await mergeState(currentState);
   await renderToday();
+}
+
+function renderNudges(record) {
+  const content = $('#nudge-content');
+  if (!content) return;
+  clear(content);
+  const level = nudgeLevelByKey.get(record.key) ?? 0;
+  const selectedRung = getMiddleRungs().find((rung) => rung.index === selectedRungIndex);
+  const targetLength = selectedRung?.length ?? null;
+  const targetLabel = formatRungTarget(selectedRung);
+  const nudges = buildNudges({ clues: record.clues ?? {}, targetLength, targetLabel, revealedKey: findRevealedClueKey(record.clues ?? {}) });
+  if (level === 0) {
+    content.append(h('p', { class: 'hint', text: `Ready when you are. Nudges are based on visible clue mechanics for rung ${selectedRung?.index ?? '?'}.` }));
+  } else {
+    nudges.filter((n) => n.level <= level).forEach((n) => {
+      content.append(h('div', { class: 'nudge-item', text: `Tier ${n.level}: ${n.text}` }));
+    });
+  }
+  const more = $('#nudge-more');
+  if (more) {
+    more.textContent = level >= 3 ? 'All nudges shown' : level === 0 ? 'Show nudge' : `Show tier ${level + 1}`;
+    more.disabled = level >= 3;
+  }
 }
 
 /* ---------- archive ---------- */
@@ -1294,7 +1411,7 @@ async function loadArchive() {
 async function renderArchive() {
   const list = $('#archive-list');
   if (archiveThemes) {
-    renderThemeList();
+    await renderThemeList();
     return;
   }
   list.textContent = 'Loading archive metadata…';
@@ -1302,7 +1419,7 @@ async function renderArchive() {
     // Share one request when the user switches tabs during the first fetch.
     archivePromise ??= loadArchive();
     archiveThemes = await archivePromise;
-    renderThemeList();
+    await renderThemeList();
   } catch (error) {
     list.textContent = `Could not load archive: ${error.message}`;
   } finally {
@@ -1310,70 +1427,69 @@ async function renderArchive() {
   }
 }
 
-function renderThemeList() {
+async function renderThemeList() {
   const list = $('#archive-list');
-  const query = $('#archive-search').value.trim().toLowerCase();
+  const query = ($('#archive-search')?.value || '').trim().toLowerCase();
   clear(list);
+  const data = await getStore();
+  const puzzles = data.puzzles ?? {};
+  const filter = archiveFilter || 'all';
 
-  const matched = (archiveThemes ?? []).filter((theme) => {
-    if (!query) return true;
-    const puzzles = Array.isArray(theme?.puzzles) ? theme.puzzles : [];
+  const allThemes = (archiveThemes ?? []);
+  let totalPuzzles = 0;
+  let matchedPuzzleCount = 0;
+
+  const matched = allThemes.filter((theme) => {
+    const themePuzzles = Array.isArray(theme?.puzzles) ? theme.puzzles : [];
+    totalPuzzles += themePuzzles.length;
     const haystack = [
       theme?.name ?? '',
       theme?.about ?? '',
-      ...puzzles.flatMap((puzzle) => [
-        String(puzzle?.num ?? ''),
-        puzzle?.fromWord ?? '',
-        puzzle?.toWord ?? ''
-      ])
-    ]
-      .join(' ')
-      .toLowerCase();
-    return haystack.includes(query);
+      ...themePuzzles.flatMap((puzzle) => [String(puzzle?.num ?? ''), puzzle?.fromWord ?? '', puzzle?.toWord ?? ''])
+    ].join(' ').toLowerCase();
+    if (query && !haystack.includes(query)) return false;
+    if (filter === 'all') return true;
+    return themePuzzles.some((p) => p?.date && archiveStatusForDate(p.date, puzzles).status === filter);
   });
 
-  list.append(
-    h('p', {
-      class: 'hint',
-      text: `Showing ${Math.min(matched.length, 150)} of ${matched.length} themes · metadata only, no answers`
-    })
-  );
+  // count matches for status line
+  for (const theme of matched) {
+    for (const puzzle of (theme?.puzzles ?? [])) {
+      if (!puzzle?.date) continue;
+      const st = archiveStatusForDate(puzzle.date, puzzles).status;
+      if (filter === 'all' || st === filter) matchedPuzzleCount += 1;
+    }
+  }
+
+  const status = $('#archive-status');
+  if (status) status.textContent = `${matchedPuzzleCount} puzzles shown (${filter}) · ${Object.values(puzzles).filter((r) => r?.completed || r?.manuallyCompleted).length} completed locally.`;
+
+  list.append(h('p', { class: 'hint', text: `Showing ${Math.min(matched.length, 150)} of ${matched.length} themes · metadata only, no answers` }));
 
   for (const theme of matched.slice(0, 150)) {
-    const themeCard = h(
-      'div',
-      { class: 'theme' },
-      h('h4', {}, `${theme.name} · ${theme.count}`)
-    );
+    const themeCard = h('div', { class: 'theme' }, h('h4', {}, `${theme.name} · ${theme.count}`));
     if (theme.about) themeCard.append(h('p', { class: 'theme-about', text: theme.about }));
-    // Revalidate cached links too — an old poisoned cache must stay harmless.
     const link = safeExternalUrl(theme.linkURL);
-    if (link) {
-      themeCard.append(
-        h('a', {
-          class: 'meta-link',
-          href: link,
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          text: theme.linkText
-        })
-      );
-    }
+    if (link) themeCard.append(h('a', { class: 'meta-link', href: link, target: '_blank', rel: 'noopener noreferrer', text: theme.linkText }));
     for (const puzzle of Array.isArray(theme.puzzles) ? theme.puzzles : []) {
       if (!puzzle.date) continue;
-      themeCard.append(
-        h(
-          'a',
-          { class: 'puzzle-link', href: puzzleUrl(puzzle.date), target: '_blank', rel: 'noopener noreferrer' },
-          h('span', {}, `#${puzzle.num} ${puzzle.fromWord ?? '?'} → ${puzzle.toWord ?? '?'}`),
-          h('span', {}, puzzle.date)
-        )
-      );
+      const st = archiveStatusForDate(puzzle.date, puzzles);
+      if (filter !== 'all' && st.status !== filter) continue;
+      const badge = st.status === 'completed'
+        ? h('span', { class: 'archive-badge done', text: st.record?.completedAt && st.record?.startedAt ? `✓ ${formatDuration(st.record.completedAt - st.record.startedAt)}` : '✓ done' })
+        : st.status === 'in-progress'
+          ? h('span', { class: 'archive-badge wip', text: 'in progress' })
+          : null;
+      themeCard.append(h('a', { class: 'puzzle-link', href: puzzleUrl(puzzle.date), target: '_blank', rel: 'noopener noreferrer' },
+        h('span', {}, `#${puzzle.num} ${puzzle.fromWord ?? '?'} → ${puzzle.toWord ?? '?'}`, badge),
+        h('span', {}, puzzle.date)
+      ));
     }
+    // skip empty theme cards when filtering
+    if (filter !== 'all' && !themeCard.querySelector('.puzzle-link')) continue;
     list.append(themeCard);
   }
 }
-
 /* ---------- stats ---------- */
 async function renderStats() {
   const data = await getStore();
@@ -1404,27 +1520,49 @@ async function renderStats() {
 
   if (!completed.length) {
     recent.append(h('p', { class: 'hint', text: 'No solves recorded yet.' }));
-    return;
+  } else {
+    for (const record of completed) {
+      const date = record.date ?? todayKey();
+      recent.append(
+        h(
+          'div',
+          { class: 'recent-item' },
+          h('a', {
+            href: puzzleUrl(date),
+            target: '_blank',
+            rel: 'noopener noreferrer',
+            text: `#${record.num ?? '?'} ${record.fromWord ?? '?'} → ${record.toWord ?? '?'}`
+          }),
+          h('span', {
+            text: record.completedAt
+              ? formatDuration(record.completedAt - (record.startedAt ?? record.completedAt))
+              : '—'
+          })
+        )
+      );
+    }
   }
-  for (const record of completed) {
-    const date = record.date ?? todayKey();
-    recent.append(
-      h(
-        'div',
-        { class: 'recent-item' },
-        h('a', {
-          href: puzzleUrl(date),
-          target: '_blank',
-          rel: 'noopener noreferrer',
-          text: `#${record.num ?? '?'} ${record.fromWord ?? '?'} → ${record.toWord ?? '?'}`
-        }),
-        h('span', {
-          text: record.completedAt
-            ? formatDuration(record.completedAt - (record.startedAt ?? record.completedAt))
-            : '—'
-        })
-      )
-    );
+
+  // Activity calendar (last 84 days)
+  const cal = $('#activity-calendar');
+  if (cal) {
+    clear(cal);
+    const byDate = new Map();
+    for (const r of Object.values(data.puzzles ?? {})) {
+      if (!r?.date) continue;
+      const st = (r.completed || r.manuallyCompleted) ? 'done' : 'wip';
+      // completed wins over in-progress
+      if (byDate.get(r.date) !== 'done') byDate.set(r.date, st);
+    }
+    const today = todayKey();
+    for (let i = 83; i >= 0; i -= 1) {
+      const d = new Date();
+      d.setDate(d.getDate() - i);
+      const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      const st = byDate.get(key);
+      const cls = ['cal-cell', st === 'done' ? 'done' : st === 'wip' ? 'wip' : '', key === today ? 'today' : ''].filter(Boolean).join(' ');
+      cal.append(h('div', { class: cls, title: `${key}${st ? `: ${st}` : ''}` }));
+    }
   }
 }
 
@@ -1541,8 +1679,11 @@ $('#clue-list').addEventListener('click', (event) => {
 
 $('#clue-summary').addEventListener('change', (event) => {
   const id = event.target?.id;
-  if (id !== 'length-filter' && id !== 'explain-toggle' && id !== 'preview-toggle') return;
   const enabled = event.target.checked;
+  if (id === 'focus-mode') { clueFocusMode = enabled; void enqueue(renderToday); return; }
+  if (id === 'hide-ruled') { hideCrossedOut = enabled; void enqueue(renderToday); return; }
+  if (id === 'only-unmarked') { showOnlyUnmarked = enabled; void enqueue(renderToday); return; }
+  if (id !== 'length-filter' && id !== 'explain-toggle' && id !== 'preview-toggle') return;
   const key =
     id === 'length-filter'
       ? 'lengthFilterEnabled'
@@ -1611,9 +1752,60 @@ $('#celebrations-enabled').addEventListener('change', (event) => {
 });
 
 $('#celebration-continue').addEventListener('click', dismissCelebration);
+$('#celebration-copy')?.addEventListener('click', () => void (async () => {
+  if (!currentState) return;
+  const data = await getStore();
+  const record = data.puzzles[currentState.key];
+  if (!record) return;
+  const ok = await copyText(buildShareText(record, computeStats(data)));
+  const btn = $('#celebration-copy');
+  if (btn && ok) {
+    clearTimeout(celebrationCopyTimer);
+    btn.textContent = 'Copied!';
+    celebrationCopyTimer = setTimeout(() => {
+      btn.textContent = 'Copy share result';
+      celebrationCopyTimer = null;
+    }, 1500);
+  }
+})());
 document.addEventListener('keydown', (event) => {
   if (event.key === 'Escape') dismissCelebration();
 });
+
+$('#word-check-btn')?.addEventListener('click', () => void (async () => {
+  const input = ($('#word-check-input')?.value || '').trim();
+  const out = $('#word-check-result');
+  if (!out) return;
+  if (!input) { out.textContent = 'Type a word to check.'; return; }
+  out.textContent = 'Loading word list…';
+  const idx = await loadAnagramIndex();
+  if (!idx) { out.textContent = anagramIndexError || 'Word list unavailable.'; return; }
+  const word = input.toUpperCase().replace(/[^A-Z]/g, '');
+  const found = hasWord(idx, word);
+  out.textContent = found ? `✓ ${word} is in the offline word list.` : `✗ ${word} not found in the offline word list (it may still be valid: proper noun, plural, hyphenated, or rare).`;
+  const define = h('a', { href: `https://www.merriam-webster.com/dictionary/${encodeURIComponent(input.toLowerCase())}`, target: '_blank', rel: 'noopener noreferrer', text: '  Define it' });
+  out.append(define);
+})());
+$('#pattern-search-btn')?.addEventListener('click', () => void (async () => {
+  const out = $('#pattern-results');
+  if (!out) return;
+  const contains = ($('#pattern-contains')?.value || '').trim();
+  const startsWith = ($('#pattern-start')?.value || '').trim();
+  const endsWith = ($('#pattern-end')?.value || '').trim();
+  const lenRaw = ($('#pattern-length')?.value || '').trim();
+  const length = lenRaw ? Number(lenRaw) : null;
+  if (!contains && !startsWith && !endsWith) { out.textContent = 'Enter at least one pattern (contains/starts/ends).'; return; }
+  out.textContent = 'Loading word list…';
+  const idx = await loadAnagramIndex();
+  if (!idx) { out.textContent = anagramIndexError || 'Word list unavailable.'; return; }
+  const res = searchWords(idx, { contains, startsWith, endsWith, length: Number.isFinite(length) ? length : null, limit: 60 });
+  clear(out);
+  if (!res.words.length) { out.textContent = 'No matches found.'; return; }
+  out.append(h('div', { text: `${res.total} match${res.total === 1 ? '' : 'es'} (showing ${res.words.length})` }));
+  const chips = h('div', { class: 'anagram-chips', style: 'margin-top:6px;' });
+  for (const w of res.words) chips.append(h('code', { class: 'anagram-word', text: w }));
+  out.append(chips);
+})());
 
 $('#export-data').addEventListener('click', () => soft(exportData()));
 $('#import-data').addEventListener('click', () => $('#import-file').click());
@@ -1622,6 +1814,64 @@ $('#import-file').addEventListener('change', (event) => {
   event.target.value = '';
   if (file) void enqueue(() => importData(file));
 });
+$('#nudge-more')?.addEventListener('click', () => void enqueue(async () => {
+  if (!currentState) return;
+  const key = currentState.key;
+  nudgeLevelByKey.set(key, Math.min(3, (nudgeLevelByKey.get(key) ?? 0) + 1));
+  const data = await getStore();
+  const record = data.puzzles[key];
+  if (record) renderNudges(record);
+}));
+$('#nudge-reset')?.addEventListener('click', () => void enqueue(async () => {
+  if (!currentState) return;
+  nudgeLevelByKey.delete(currentState.key);
+  const data = await getStore();
+  const record = data.puzzles[currentState.key];
+  if (record) renderNudges(record);
+}));
+$('#archive-filter')?.addEventListener('change', (e) => {
+  archiveFilter = e.target.value;
+  renderThemeList();
+});
+$('#archive-random')?.addEventListener('click', () => void (async () => {
+  try {
+    archivePromise ??= loadArchive();
+    archiveThemes = archiveThemes ?? await archivePromise;
+    const data = await getStore();
+    const pick = pickRandomUnplayed(archiveThemes, data.puzzles, null);
+    const status = $('#archive-status');
+    if (!pick) { if (status) status.textContent = 'No unplayed puzzles found in the loaded archive.'; return; }
+    if (status) status.textContent = `Opening #${pick.num ?? '?'} ${pick.fromWord ?? '?'} → ${pick.toWord ?? '?'}…`;
+    await chrome.tabs.create({ url: puzzleUrl(pick.date) });
+  } catch (error) {
+    const status = $('#archive-status');
+    if (status) status.textContent = `Could not pick a puzzle: ${error.message}`;
+  } finally {
+    archivePromise = null;
+  }
+})());
+
+document.addEventListener('keydown', (event) => {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (celebrationActive || !$('#view-today')?.classList.contains('active')) return;
+  const tag = (event.target?.tagName ?? '').toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || event.target?.isContentEditable) return;
+  const middle = getMiddleRungs();
+  if (!middle.length) return;
+  if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    const dir = event.key === 'ArrowRight' ? 1 : -1;
+    const idx = Math.max(0, middle.findIndex((r) => r.index === selectedRungIndex));
+    const next = middle[Math.min(middle.length - 1, Math.max(0, idx + dir))];
+    if (next) { selectedRungIndex = next.index; rungSelectionPinned = true; void enqueue(renderToday); }
+  } else if (event.key === 'f') {
+    clueFocusMode = !clueFocusMode; void enqueue(renderToday);
+  } else if (event.key === 'n') {
+    const card = $('#nudge-card');
+    if (card) card.open = true;
+    $('#nudge-more')?.click();
+  }
+});
+
 $('#clear-data').addEventListener('click', () => {
   if (!window.confirm('Delete all notes, stats, and settings stored by Raddle Companion?')) return;
   // Set synchronously so messages arriving during the async wipe are ignored.
@@ -1632,6 +1882,8 @@ $('#clear-data').addEventListener('click', () => {
       clearTimeout(noteSaveTimer);
       noteSaveTimer = null;
       pendingRungEdits.clear();
+      nudgeLevelByKey.clear();
+      expandedAnagrams.clear();
       dismissCelebration();
       await stateQueue.catch(() => {});
       await clearStore();

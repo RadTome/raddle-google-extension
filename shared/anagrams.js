@@ -36,7 +36,33 @@ export function buildAnagramIndex(rawText) {
     bucket.push(upper);
   }
 
-  return { map, size: seen.size };
+  return { map, size: seen.size, words: seen };
+}
+
+export function hasWord(index, word) {
+  const upper = String(word ?? '').trim().toUpperCase();
+  if (!upper || !index?.words) return false;
+  return index.words.has(upper);
+}
+
+export function searchWords(index, { contains, startsWith, endsWith, length = null, limit = 40, exclude = null } = {}) {
+  if (!index?.words) return { words: [], total: 0 };
+  const needleContains = contains ? String(contains).toUpperCase().replace(/[^A-Z]/g, '') : '';
+  const needleStart = startsWith ? String(startsWith).toUpperCase().replace(/[^A-Z]/g, '') : '';
+  const needleEnd = endsWith ? String(endsWith).toUpperCase().replace(/[^A-Z]/g, '') : '';
+  const ex = exclude ? String(exclude).toUpperCase() : null;
+  const hasLen = Number.isFinite(length) && length > 0;
+  const out = [];
+  for (const word of index.words) {
+    if (ex && word === ex) continue;
+    if (hasLen && word.length !== length) continue;
+    if (needleStart && !word.startsWith(needleStart)) continue;
+    if (needleEnd && !word.endsWith(needleEnd)) continue;
+    if (needleContains && !word.includes(needleContains)) continue;
+    out.push(word);
+  }
+  out.sort();
+  return { words: out.slice(0, limit), total: out.length };
 }
 
 function candidateSignatures(query) {

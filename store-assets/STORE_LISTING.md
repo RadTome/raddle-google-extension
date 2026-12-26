@@ -23,15 +23,18 @@ Raddle Companion turns your daily raddle.quest puzzle into a proper quest. Organ
 This is a companion, not a solver. It only reads what you can already see on the puzzle page and adds a colorful side panel for the part the website doesn't handle: your own notes, marks, and progress history.
 
 ⚔ WHAT IT DOES
-• Clue bank scratchpad — Mark clues as Maybe, Crossed out, or Used. Unsolved marks reset when you advance; solved clues drop below the pending ones with their answers.
-• Length filter — Flags clues as COULD BE IT or NOT THIS ONE using only clue wording and rung lengths. No answers are used.
-• Clue explainer — Plain-English notes and harmless examples for tricky phrasings like "/d/ sound", "change one letter", "double a letter", and "anagram".
-• Field notes — Optional per-rung candidate words and notes, tucked away behind a Notes button.
-• Streaks & stats — Completed quests, consecutive-day streak, average solve time, hint-free wins, and recent solves.
+• Clue bank scratchpad & Focus mode — Mark clues as Maybe, Crossed out, or Used, hide non-fits with Focus mode, and keep solved clues pinned below in solve order with their answers.
+• Smarter length & mechanics filter — Flags clues as COULD BE IT or NOT THIS ONE using clue wording, rung lengths (including multi-word targets), missing named letters, ordinal bounds, middle-letter parity, and unambiguous a/an mismatches. No answers are used.
+• Letter previews & offline anagram finder — Preview deterministic letter transformations (drops, shifts, reversals, anagram pools), or click Show anagrams on anagram clues to browse real English words from a bundled offline ENABLE1 word list.
+• Clue explainer & reference — Plain-English notes and harmless examples for tricky phrasings like "/d/ sound", "change one letter", "drop outside letters", and "anagram".
+• Gentle nudges & offline word tools — Collapsible 3-tier structural nudges, offline word checker, and pattern search tucked below the Clue bank.
+• Field notes & candidate checker — Optional per-rung guess, notes, and timing behind a Notes button, with live checks against visible clue mechanics and the offline word list.
+• Clickable ladder map & shareable results — Jump between rungs at a glance, copy puzzle links, and copy spoiler-free share summaries.
+• Streaks, stats & activity calendar — Completed quests, consecutive-day streak, average solve time, hint-free wins, recent solves, and an 84-day local streak heatmap.
 • Streak saver — An opt-in reminder warns you at your chosen time if today's solve would break an active streak.
-• Archive explorer — Search past puzzles by theme, date, or start/end words. Metadata only; no answers.
+• Archive explorer — Search past puzzles by theme, date, or start/end words, filter by Unplayed / In progress / Completed, and launch a random unplayed puzzle. Metadata only; no answers.
 • Theme sync — The panel follows raddle.quest's light/dark toggle automatically.
-• Victory celebration — Solving a puzzle triggers a full-panel confetti-and-trophy celebration with your quest stats.
+• Victory celebration — Solving a puzzle triggers a photorealistic fireworks-and-trophy celebration with live canvas fireworks, confetti cannons, your quest stats, and a Copy share result button.
 
 🏆 QUEST THEME
 A colorful adventure-style interface with a violet-and-gold header, gem accents, themed tabs, and bright status chips. Looks great in both light and dark mode.

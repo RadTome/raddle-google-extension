@@ -5,6 +5,9 @@ import {
   addDays,
   analyzeClueFit,
   analyzeClueLength,
+  archiveStatusForDate,
+  buildNudges,
+  buildShareText,
   computeStats,
   computeStreak,
   explainClue,
@@ -12,17 +15,21 @@ import {
   formatDuration,
   formatRungTarget,
   getStreakStatus,
+  letterSignature,
   nextReminderTime,
+  normalizeGuess,
   parsePuzzleDate,
   parseRungLength,
   parseRungWordLengths,
   pickRaddleTab,
+  pickRandomUnplayed,
   previewClueTransform,
   primaryTabLabel,
   puzzleUrl,
   reconcileClues,
   sortCluesForDisplay,
-  stableClueKey
+  stableClueKey,
+  validateCandidateAgainstClue
 } from '../shared/helpers.js';
 
 test('parseRungLength reads the number from a placeholder', () => {
@@ -709,4 +716,234 @@ test('sortCluesForDisplay puts solved clues below pending ones in order', () => 
 
   const sorted = sortCluesForDisplay(entries).map(([key]) => key);
   assert.deepEqual(sorted, ['pending-1', 'pending-2', 'solved-1', 'solved-2']);
+});
+
+test('normalizeGuess and letterSignature normalize candidate strings', () => {
+  assert.equal(normalizeGuess('  old   man  '), 'OLD MAN');
+  assert.equal(letterSignature('old man'), 'ADLMNO');
+});
+
+test('validateCandidateAgainstClue handles exact, drop+reverse, shift, and unspecified anagram clues', () => {
+  // Exact non-scramble transform.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'BLOND',
+      clueText: 'Drop the last two letters from BLONDIE to get a hair color',
+      currentWord: 'BLONDIE',
+      targetLength: 5
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'BLAND',
+      clueText: 'Drop the last two letters from BLONDIE to get a hair color',
+      currentWord: 'BLONDIE',
+      targetLength: 5
+    }).ok,
+    false
+  );
+
+  // Drop + reverse must compare against the exact reversed result.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'EIDNO',
+      clueText: 'Drop the first two letters from BLONDIE then reverse to get what you are made from',
+      currentWord: 'BLONDIE',
+      targetLength: 5
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'BLOND',
+      clueText: 'Drop the first two letters from BLONDIE then reverse to get what you are made from',
+      currentWord: 'BLONDIE',
+      targetLength: 5
+    }).ok,
+    false
+  );
+
+  // Shift checks the exact shifted result.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'ABOUT',
+      clueText: 'Shift each letter of BCPVU back one space in the alphabet',
+      currentWord: 'BCPVU',
+      targetLength: 5
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'ZZZZZ',
+      clueText: 'Shift each letter of BCPVU back one space in the alphabet',
+      currentWord: 'BCPVU',
+      targetLength: 5
+    }).ok,
+    false
+  );
+
+  // Unspecified drop + anagram (regression test for Blocker #2).
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'NAME',
+      clueText: 'Drop a letter from MAVEN and anagram',
+      currentWord: 'MAVEN',
+      targetLength: 4
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'TEAM',
+      clueText: 'Drop a letter from MAVEN and anagram',
+      currentWord: 'MAVEN',
+      targetLength: 4
+    }).ok,
+    false
+  );
+
+  // Unspecified add + anagram.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'MAVEN',
+      clueText: 'Add a letter to NAME and anagram',
+      currentWord: 'NAME',
+      targetLength: 5
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'TABLE',
+      clueText: 'Add a letter to NAME and anagram',
+      currentWord: 'NAME',
+      targetLength: 5
+    }).ok,
+    false
+  );
+
+  // Unspecified change one letter + anagram.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'TEAM',
+      clueText: 'Change one letter in NAME and anagram',
+      currentWord: 'NAME',
+      targetLength: 4
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'NAME',
+      clueText: 'Change one letter in NAME and anagram',
+      currentWord: 'NAME',
+      targetLength: 4
+    }).ok,
+    false
+  );
+
+  // Unspecified double one letter + anagram.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'TACT',
+      clueText: 'Double a letter in CAT and anagram',
+      currentWord: 'CAT',
+      targetLength: 4
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'CATS',
+      clueText: 'Double a letter in CAT and anagram',
+      currentWord: 'CAT',
+      targetLength: 4
+    }).ok,
+    false
+  );
+
+  // Change one letter (no anagram) checks Hamming distance 1.
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'BLAND',
+      clueText: 'Change one letter in BLOND to lose all flavor',
+      currentWord: 'BLOND',
+      targetLength: 5
+    }).ok,
+    true
+  );
+  assert.equal(
+    validateCandidateAgainstClue({
+      candidate: 'BRAND',
+      clueText: 'Change one letter in BLOND to lose all flavor',
+      currentWord: 'BLOND',
+      targetLength: 5
+    }).ok,
+    false
+  );
+});
+
+test('buildShareText formats hint-free, hinted, streak, and untimed summaries', () => {
+  assert.equal(
+    buildShareText(
+      { num: 669, fromWord: 'BOILED', toWord: 'HAM', startedAt: 1000, completedAt: 66000, hintClicks: 0 },
+      { streak: 4 }
+    ),
+    'Raddle #669 BOILED → HAM · ⏱ 01:05 · 🟩 no hints · 🔥 4-day streak · https://raddle.quest/'
+  );
+  assert.equal(
+    buildShareText({ fromWord: 'SEA', toWord: 'SALT', hintClicks: 2 }, { streak: 0 }),
+    'Raddle puzzle SEA → SALT · 💡 2 hints · https://raddle.quest/'
+  );
+});
+
+test('archiveStatusForDate and pickRandomUnplayed classify local puzzle history', () => {
+  const puzzles = {
+    a: { date: '2026-12-01', completed: true },
+    b: { date: '2026-12-02', completed: false }
+  };
+  assert.equal(archiveStatusForDate('2026-12-01', puzzles).status, 'completed');
+  assert.equal(archiveStatusForDate('2026-12-02', puzzles).status, 'in-progress');
+  assert.equal(archiveStatusForDate('2026-12-03', puzzles).status, 'unplayed');
+
+  const themes = [
+    {
+      slug: 't1',
+      name: 'Theme 1',
+      puzzles: [
+        { num: 1, date: '2026-12-01' },
+        { num: 2, date: '2026-12-02' },
+        { num: 3, date: '2026-12-03' }
+      ]
+    }
+  ];
+  assert.equal(pickRandomUnplayed(themes, puzzles)?.date, '2026-12-03');
+  assert.equal(pickRandomUnplayed(themes, { ...puzzles, c: { date: '2026-12-03', manuallyCompleted: true } }), null);
+});
+
+test('buildNudges summarizes fits and qualifies single wordplay match when phrase clues remain', () => {
+  const clues = {
+    'Change one letter in ^ to get a color': {
+      text: 'Change one letter in BLOND to get a color',
+      currentWord: 'BLOND'
+    },
+    'Drop a letter from ^': {
+      text: 'Drop a letter from BLOND',
+      currentWord: 'BLOND'
+    },
+    'Famous French ^': {
+      text: 'Famous French BLOND',
+      currentWord: 'BLOND'
+    }
+  };
+  const nudges = buildNudges({ clues, targetLength: 5, targetLabel: '5 letters', revealedKey: null });
+  assert.equal(nudges.length, 3);
+  assert.match(nudges[0].text, /1 clue could fit 5 letters/);
+  assert.match(nudges[2].text, /Only 1 wordplay clue matches by length/);
+  assert.match(nudges[2].text, /1 phrase\/blank clue could still be right/);
+
+  const revealed = buildNudges({ clues, targetLength: 5, targetLabel: '5 letters', revealedKey: 'Famous French ^' });
+  assert.match(revealed[2].text, /site hint already revealed/);
 });

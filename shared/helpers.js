@@ -1294,7 +1294,10 @@ function sanitizeRungEntry(rung) {
   const entry = isRecord(rung) ? rung : {};
   return {
     ...(typeof entry.guess === 'string' ? { guess: entry.guess.slice(0, 500) } : {}),
-    ...(typeof entry.note === 'string' ? { note: entry.note.slice(0, 5000) } : {})
+    ...(typeof entry.note === 'string' ? { note: entry.note.slice(0, 5000) } : {}),
+    ...(Number.isFinite(entry.startedAt) && entry.startedAt >= 0 ? { startedAt: entry.startedAt } : {}),
+    ...(Number.isFinite(entry.solvedAt) && entry.solvedAt >= 0 ? { solvedAt: entry.solvedAt } : {}),
+    ...(Number.isFinite(entry.elapsedMs) && entry.elapsedMs >= 0 ? { elapsedMs: entry.elapsedMs } : {})
   };
 }
 
@@ -1450,4 +1453,225 @@ export function pickRaddleTab(tabs, windowId) {
     raddleTabs.find((tab) => tab.windowId === windowId) ??
     raddleTabs[0]
   );
+}
+
+// ---------------------------------------------------------------------------
+// Candidate validator (checks a USER'S guess against visible clue constraints)
+// Never reveals answers; only reports whether the guess is mechanically plausible.
+// ---------------------------------------------------------------------------
+
+export function normalizeGuess(value) {
+  return String(value ?? '').trim().toUpperCase().replace(/\s+/g, ' ');
+}
+
+export function letterSignature(value) {
+  return [...normalizeGuess(value).replace(/[^A-Z]/g, '')].sort().join('');
+}
+
+function countLetterDiff(a, b) {
+  if (a.length !== b.length) return null;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) if (a[i] !== b[i]) diff += 1;
+  return diff;
+}
+
+function letterCounts(str) {
+  const counts = new Array(26).fill(0);
+  for (const ch of str) {
+    const code = ch.charCodeAt(0) - 65;
+    if (code >= 0 && code < 26) counts[code] += 1;
+  }
+  return counts;
+}
+
+function isSubMultiset(small, big) {
+  const s = letterCounts(small);
+  const b = letterCounts(big);
+  for (let i = 0; i < 26; i += 1) {
+    if (s[i] > b[i]) return false;
+  }
+  return true;
+}
+
+function multisetOverlap(a, b) {
+  const ca = letterCounts(a);
+  const cb = letterCounts(b);
+  let overlap = 0;
+  for (let i = 0; i < 26; i += 1) {
+    overlap += Math.min(ca[i], cb[i]);
+  }
+  return overlap;
+}
+
+export function validateCandidateAgainstClue({ candidate, clueText, currentWord, targetLength, clueKey = null }) {
+  const guess = normalizeGuess(candidate);
+  const source = normalizeGuess(currentWord);
+  const checks = [];
+  if (!guess) return { guess, checks, ok: null };
+
+  const guessLetters = guess.replace(/[^A-Z]/g, '');
+  const sourceLetters = source.replace(/[^A-Z]/g, '');
+
+  if (Number.isFinite(targetLength) && targetLength > 0) {
+    const ok = guessLetters.length === targetLength;
+    checks.push({
+      ok,
+      label: ok ? `Length matches (${targetLength})` : `Length is ${guessLetters.length}, needs ${targetLength}`
+    });
+  }
+
+  const preview = previewClueTransform(clueText, currentWord, clueKey);
+  if (preview) {
+    const previewSig = letterSignature(preview.result);
+    const guessSig = letterSignature(guessLetters);
+    if (preview.note.includes('anagram')) {
+      const notSource = preview.note === 'anagram letters' && sourceLetters ? guessLetters !== sourceLetters : true;
+      const ok = guessSig === previewSig && notSource;
+      checks.push({
+        ok,
+        label: ok ? 'Uses the right letters for this anagram' : `Letters don't match the anagram pool (${preview.result})`
+      });
+    } else {
+      const expected = normalizeGuess(preview.result).replace(/[^A-Z]/g, '');
+      const ok = guessLetters === expected;
+      if (preview.note === 'reversed') {
+        checks.push({ ok, label: ok ? 'Correct reversal' : 'Not the reverse of the source word' });
+      } else if (preview.note.startsWith('shift')) {
+        checks.push({ ok, label: ok ? `Matches the shift (${preview.note})` : `Expected ${preview.result} (${preview.note})` });
+      } else if (preview.note.startsWith('move')) {
+        checks.push({ ok, label: ok ? `Matches the move (${preview.note})` : `Expected ${preview.result} (${preview.note})` });
+      } else {
+        checks.push({ ok, label: ok ? `Matches the transformation (${preview.note})` : `Expected ${preview.result} (${preview.note})` });
+      }
+    }
+  } else {
+    const anagramQuery = describeAnagramQuery(clueText, currentWord, clueKey);
+    const analysis = analyzeClueLength(clueText, currentWord, guessLetters.length || targetLength);
+    if (anagramQuery && sourceLetters) {
+      if (anagramQuery.mode === 'drop-one') {
+        const ok = guessLetters.length === sourceLetters.length - 1 && isSubMultiset(guessLetters, sourceLetters);
+        checks.push({ ok, label: ok ? 'Valid 1-letter drop + anagram' : 'Must use letters from the source word with 1 dropped' });
+      } else if (anagramQuery.mode === 'drop-two') {
+        const ok = guessLetters.length === sourceLetters.length - 2 && isSubMultiset(guessLetters, sourceLetters);
+        checks.push({ ok, label: ok ? 'Valid 2-letter drop + anagram' : 'Must use letters from the source word with 2 dropped' });
+      } else if (anagramQuery.mode === 'add-one') {
+        const ok = guessLetters.length === sourceLetters.length + 1 && isSubMultiset(sourceLetters, guessLetters);
+        checks.push({ ok, label: ok ? 'Valid 1-letter addition + anagram' : 'Must keep all source letters plus 1 added letter' });
+      } else if (anagramQuery.mode === 'change-one') {
+        const ok =
+          guessLetters.length === sourceLetters.length &&
+          guessLetters !== sourceLetters &&
+          multisetOverlap(guessLetters, sourceLetters) === sourceLetters.length - 1;
+        checks.push({ ok, label: ok ? 'Valid 1-letter change + anagram' : 'Must swap 1 letter from the source word and rearrange' });
+      } else if (anagramQuery.mode === 'double-one') {
+        let extraChar = null;
+        if (guessLetters.length === sourceLetters.length + 1 && isSubMultiset(sourceLetters, guessLetters)) {
+          const gc = letterCounts(guessLetters);
+          const sc = letterCounts(sourceLetters);
+          for (let i = 0; i < 26; i += 1) {
+            if (gc[i] === sc[i] + 1) {
+              extraChar = String.fromCharCode(65 + i);
+              break;
+            }
+          }
+        }
+        const ok = Boolean(extraChar && sourceLetters.includes(extraChar));
+        checks.push({ ok, label: ok ? 'Valid doubled letter + anagram' : 'Must double 1 existing source letter and rearrange' });
+      }
+    } else {
+      // Generic structural checks from clue text.
+      const clue = normalizeText(clueText).toLowerCase();
+      if (/\bone letter\b/.test(clue) && /\b(change|swap|replace|alter|switch)\b/.test(clue) && sourceLetters && guessLetters.length === sourceLetters.length) {
+        const diff = countLetterDiff(guessLetters, sourceLetters);
+        if (diff !== null) checks.push({ ok: diff === 1, label: diff === 1 ? 'Exactly 1 letter changed' : `${diff} letters changed (needs 1)` });
+      }
+      if (sourceLetters && guessLetters === sourceLetters) {
+        checks.push({ ok: false, label: 'Same as the source word' });
+      }
+      if (!checks.length && analysis.reason) {
+        checks.push({ ok: null, label: `Clue implies ${analysis.reason}` });
+      }
+    }
+  }
+
+  if (!checks.length) checks.push({ ok: null, label: 'No mechanical checks available for this clue type' });
+  const hasFail = checks.some((c) => c.ok === false);
+  const hasPass = checks.some((c) => c.ok === true);
+  return { guess, checks, ok: hasFail ? false : hasPass ? true : null };
+}
+
+export function buildShareText(record, stats) {
+  const num = record?.num != null ? `#${record.num}` : 'puzzle';
+  const route = `${record?.fromWord ?? '?'} → ${record?.toWord ?? '?'}`;
+  const elapsed = record?.completedAt && record?.startedAt ? formatDuration(record.completedAt - record.startedAt) : null;
+  const hints = Number(record?.hintClicks ?? 0);
+  const parts = [`Raddle ${num} ${route}`];
+  if (elapsed) parts.push(`⏱ ${elapsed}`);
+  parts.push(hints === 0 ? '🟩 no hints' : `💡 ${hints} hint${hints === 1 ? '' : 's'}`);
+  if (Number.isFinite(stats?.streak) && stats.streak > 0) parts.push(`🔥 ${stats.streak}-day streak`);
+  parts.push('https://raddle.quest/');
+  return parts.join(' · ');
+}
+
+export function archiveStatusForDate(date, puzzles) {
+  const record = Object.values(puzzles ?? {}).find((p) => isRecord(p) && p.date === date);
+  if (!record) return { status: 'unplayed', record: null };
+  if (record.completed || record.manuallyCompleted) return { status: 'completed', record };
+  return { status: 'in-progress', record };
+}
+
+export function pickRandomUnplayed(archiveThemes, puzzles, themeSlug = null) {
+  const candidates = [];
+  for (const theme of archiveThemes ?? []) {
+    if (themeSlug && theme.slug !== themeSlug) continue;
+    for (const puzzle of theme?.puzzles ?? []) {
+      if (!puzzle?.date) continue;
+      const status = archiveStatusForDate(puzzle.date, puzzles).status;
+      if (status === 'unplayed') candidates.push({ ...puzzle, themeName: theme.name });
+    }
+  }
+  if (!candidates.length) return null;
+  return candidates[Math.floor(Math.random() * candidates.length)];
+}
+
+export function buildNudges({ clues, targetLength, targetLabel, revealedKey }) {
+  const entries = Object.entries(clues ?? {}).filter(([, c]) => isRecord(c) && c.pinned !== true);
+  const total = entries.length;
+  const fits = [];
+  const notFits = [];
+  const unknown = [];
+  for (const [key, clue] of entries) {
+    const v = analyzeClueFit(clue.text, clue.currentWord, targetLength, key);
+    if (v.fits === true) fits.push({ key, clue, reason: v.reason });
+    else if (v.fits === false) notFits.push({ key, clue });
+    else unknown.push({ key, clue });
+  }
+  const categories = [...new Set(fits.map(({ clue }) => explainClue(clue.text)?.label).filter(Boolean))];
+  const nudges = [];
+  nudges.push({
+    level: 1,
+    text: total === 0 ? 'No pending clues.' : `${fits.length} clue${fits.length === 1 ? '' : 's'} could fit ${targetLabel ?? 'this rung'} (${notFits.length} ruled out by mechanics, ${unknown.length} unclear).`
+  });
+  if (categories.length) {
+    nudges.push({ level: 2, text: `Matching transformation types: ${categories.join(', ')}.` });
+  } else if (fits.length) {
+    nudges.push({ level: 2, text: `The ${fits.length} fitting clue${fits.length === 1 ? '' : 's'} don't match a named pattern — read them closely.` });
+  }
+  if (revealedKey) {
+    nudges.push({ level: 3, text: 'The site hint already revealed the right clue (highlighted in the list).' });
+  } else if (fits.length === 1) {
+    if (unknown.length > 0) {
+      nudges.push({
+        level: 3,
+        text: `Only 1 wordplay clue matches by length: "${fits[0].clue.text}" (${unknown.length} phrase/blank clue${unknown.length === 1 ? '' : 's'} could still be right).`
+      });
+    } else {
+      nudges.push({ level: 3, text: `Only one clue mechanically fits: "${fits[0].clue.text}".` });
+    }
+  } else if (fits.length > 1) {
+    nudges.push({ level: 3, text: `Top candidates: ${fits.slice(0, 3).map((f) => `"${f.clue.text.slice(0, 60)}${f.clue.text.length > 60 ? '…' : ''}"`).join(' | ')}` });
+  } else {
+    nudges.push({ level: 3, text: 'No clue is a clear mechanical fit — this may be a wordplay/sound/rhyme clue. Check the unclear ones.' });
+  }
+  return nudges;
 }
